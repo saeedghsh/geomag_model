@@ -5,7 +5,6 @@ from pathlib import Path
 
 import cv2
 
-
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "assets" / "aruco"
 MARKER_SIZE_PX = 512
 BORDER_BITS = 1
