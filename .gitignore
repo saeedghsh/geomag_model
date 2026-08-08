@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Conda
+.env
+.conda/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Generated ArUco markers
+assets/aruco/*
+!assets/aruco/.gitkeep
