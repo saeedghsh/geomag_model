@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# ruff
+.ruff_cache/
+
 # Conda
 .env
 .conda/
