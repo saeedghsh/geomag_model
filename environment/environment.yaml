@@ -8,3 +8,4 @@ dependencies:
   - uv
   - mypy
   - pylint
+  - pyyaml
