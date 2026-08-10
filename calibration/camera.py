@@ -9,12 +9,11 @@ import numpy as np
 
 from calibration.aruco import create_detector, detect_markers
 from calibration.board import BOARD_FILENAME
-from calibration.io import list_images, load_yaml, save_yaml
+from calibration.custom_board import CustomBoard
+from calibration.io import list_images, save_yaml
 
 MIN_MARKERS_PER_VIEW = 4
 MIN_CALIBRATION_VIEWS = 5
-MARKER_CORNER_COUNT = 4
-POINT_DIMENSIONS = 3
 
 
 @dataclass(frozen=True)
@@ -49,10 +48,9 @@ class CalibrationDataset:
 
 def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
     """Calibrate a camera from all usable images in a calibration directory."""
-    board_data = load_yaml(base_path / BOARD_FILENAME)
-    dictionary_name = str(board_data["dictionary"])
-    detector = create_detector(dictionary_name)
-    dataset = _collect_views(base_path / "images", detector, _marker_map(board_data))
+    board = CustomBoard.load(base_path / BOARD_FILENAME)
+    detector = create_detector(board.dictionary)
+    dataset = _collect_views(base_path / "images", detector, board)
     rms_error, parameters = _estimate_parameters(dataset)
     _add_view_errors(dataset, parameters)
 
@@ -65,7 +63,7 @@ def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
             "camera_model": "opencv_pinhole",
             "image_size_px": [dataset.image_size[0], dataset.image_size[1]],
             "board_file": BOARD_FILENAME,
-            "dictionary": dictionary_name,
+            "dictionary": board.dictionary,
             "views_used": len(dataset.view_records),
             "rms_reprojection_error_px": rms_error,
             "camera_matrix": parameters.camera_matrix.tolist(),
@@ -80,7 +78,7 @@ def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
 def _collect_views(
     images_path: Path,
     detector: Any,
-    marker_map: dict[int, np.ndarray],
+    board: CustomBoard,
 ) -> CalibrationDataset:
     """Collect matched board/image points from usable calibration images."""
     object_points: list[np.ndarray] = []
@@ -98,9 +96,7 @@ def _collect_views(
         current_size = (image.shape[1], image.shape[0])
         image_size = _validate_image_size(image_path, current_size, image_size)
         corners, ids = detect_markers(image, detector)
-        view_object_points, view_image_points, used_ids = _match_board_points(
-            corners, ids, marker_map
-        )
+        view_object_points, view_image_points, used_ids = board.match_detections(corners, ids)
         if len(used_ids) < MIN_MARKERS_PER_VIEW:
             skipped_images.append(image_path.name)
             continue
@@ -164,56 +160,6 @@ def _estimate_parameters(dataset: CalibrationDataset) -> tuple[float, Calibratio
         translation_vectors=tuple(tvecs),
     )
     return float(rms_error), parameters
-
-
-def _marker_map(board_data: dict[str, Any]) -> dict[int, np.ndarray]:
-    """Parse marker IDs and canonical 3D corners from a board definition."""
-    markers = board_data.get("markers")
-    if not isinstance(markers, list) or not markers:
-        raise ValueError("Board file contains no marker definitions")
-
-    marker_map: dict[int, np.ndarray] = {}
-    for marker in markers:
-        if not isinstance(marker, dict):
-            raise ValueError("Invalid marker entry in board file")
-        marker_id = int(marker["id"])
-        corners = np.asarray(marker["corners_mm"], dtype=np.float32)
-        if corners.shape != (MARKER_CORNER_COUNT, POINT_DIMENSIONS):
-            raise ValueError(f"Marker {marker_id} must have four 3D corners")
-        if marker_id in marker_map:
-            raise ValueError(f"Duplicate marker ID {marker_id} in board file")
-        marker_map[marker_id] = corners
-
-    return marker_map
-
-
-def _match_board_points(
-    detected_corners: list[np.ndarray],
-    detected_ids: np.ndarray,
-    marker_map: dict[int, np.ndarray],
-) -> tuple[np.ndarray, np.ndarray, list[int]]:
-    """Match detected canonical marker corners to board-space corners."""
-    object_points: list[np.ndarray] = []
-    image_points: list[np.ndarray] = []
-    used_ids: list[int] = []
-
-    for marker_corners, marker_id_value in zip(detected_corners, detected_ids, strict=True):
-        marker_id = int(marker_id_value)
-        board_corners = marker_map.get(marker_id)
-        if board_corners is None:
-            continue
-        object_points.append(board_corners)
-        image_points.append(marker_corners.astype(np.float32))
-        used_ids.append(marker_id)
-
-    if not object_points:
-        return (
-            np.empty((0, POINT_DIMENSIONS), dtype=np.float32),
-            np.empty((0, 2), dtype=np.float32),
-            [],
-        )
-
-    return np.concatenate(object_points), np.concatenate(image_points), used_ids
 
 
 def _add_view_errors(dataset: CalibrationDataset, parameters: CalibrationParameters) -> None:

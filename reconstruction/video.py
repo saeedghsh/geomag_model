@@ -1,0 +1,90 @@
+"""Video inspection and deterministic frame sampling."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+FPS_TOLERANCE_FACTOR = 1.001
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    """Basic metadata needed for sampling a video."""
+
+    fps: float
+    frame_count: int
+    image_size_px: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class SampledFrame:
+    """One decoded frame selected from a source video."""
+
+    frame_index: int
+    timestamp_s: float
+    image: np.ndarray
+
+
+def inspect_video(path: Path) -> VideoInfo:
+    """Read video metadata without decoding the complete video."""
+    capture = _open_video(path)
+    try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        capture.release()
+
+    if fps <= 0:
+        raise RuntimeError(f"Could not determine source FPS for {path}")
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"Could not determine video resolution for {path}")
+    return VideoInfo(fps=fps, frame_count=frame_count, image_size_px=(width, height))
+
+
+def sample_video(path: Path, sample_fps: float, source_fps: float) -> Iterator[SampledFrame]:
+    """Yield source frames nearest to a regular sampling rate."""
+    if sample_fps <= 0:
+        raise ValueError("Sampling FPS must be positive")
+    if sample_fps > source_fps * FPS_TOLERANCE_FACTOR:
+        raise ValueError(
+            f"Sampling FPS ({sample_fps:g}) cannot exceed source FPS ({source_fps:g})"
+        )
+
+    capture = _open_video(path)
+    frame_index = 0
+    sample_number = 0
+    target_index = 0
+    try:
+        while True:
+            success, image = capture.read()
+            if not success:
+                break
+
+            if frame_index == target_index:
+                yield SampledFrame(
+                    frame_index=frame_index,
+                    timestamp_s=frame_index / source_fps,
+                    image=image,
+                )
+                sample_number += 1
+                target_index = int(round(sample_number * source_fps / sample_fps))
+                if target_index <= frame_index:
+                    target_index = frame_index + 1
+
+            frame_index += 1
+    finally:
+        capture.release()
+
+
+def _open_video(path: Path) -> cv2.VideoCapture:
+    """Open a video and fail early when OpenCV cannot decode it."""
+    capture = cv2.VideoCapture(str(path))
+    if not capture.isOpened():
+        capture.release()
+        raise FileNotFoundError(f"Could not open video: {path}")
+    return capture
