@@ -22,5 +22,6 @@ assets/aruco/*
 !assets/aruco/.gitkeep
 
 # Calibration captures
+data/calibration/*/videos/*
 data/calibration/*/images/*
 !data/calibration/*/images/.gitkeep
