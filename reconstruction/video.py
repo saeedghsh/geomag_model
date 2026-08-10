@@ -1,6 +1,6 @@
 """Video inspection and deterministic frame sampling."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,6 +75,46 @@ def sample_video(path: Path, sample_fps: float, source_fps: float) -> Iterator[S
                 target_index = int(round(sample_number * source_fps / sample_fps))
                 if target_index <= frame_index:
                     target_index = frame_index + 1
+
+            frame_index += 1
+    finally:
+        capture.release()
+
+
+def read_video_frames(
+    path: Path,
+    frame_indices: Iterable[int],
+    source_fps: float,
+) -> Iterator[SampledFrame]:
+    """Yield selected source frames by index while decoding the video only once."""
+    indices = tuple(int(index) for index in frame_indices)
+    if not indices:
+        return
+    if source_fps <= 0:
+        raise ValueError("Source FPS must be positive")
+    if any(index < 0 for index in indices):
+        raise ValueError("Frame indices must be non-negative")
+    if any(indices[index] <= indices[index - 1] for index in range(1, len(indices))):
+        raise ValueError("Frame indices must be strictly increasing")
+
+    capture = _open_video(path)
+    requested_index = 0
+    frame_index = 0
+    try:
+        while requested_index < len(indices):
+            success, image = capture.read()
+            if not success:
+                missing_index = indices[requested_index]
+                raise RuntimeError(f"Could not decode requested video frame {missing_index}")
+
+            target_index = indices[requested_index]
+            if frame_index == target_index:
+                yield SampledFrame(
+                    frame_index=frame_index,
+                    timestamp_s=frame_index / source_fps,
+                    image=image,
+                )
+                requested_index += 1
 
             frame_index += 1
     finally:

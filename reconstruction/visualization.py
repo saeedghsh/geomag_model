@@ -6,11 +6,17 @@ import cv2
 import numpy as np
 import open3d as o3d
 
+from reconstruction.board_projection import BoardImageProjector
 from reconstruction.pose import PoseEstimate, PoseSequence
+from reconstruction.video import SampledFrame, read_video_frames
 
 RENDER_WIDTH = 1280
 RENDER_HEIGHT = 720
 VIEW_FOV_DEG = 45.0
+VIDEO_INSET_WIDTH_FRACTION = 0.20
+VIDEO_INSET_MARGIN_PX = 18
+VIDEO_INSET_BORDER_PX = 2
+BOARD_POINT_SIZE_PX = 2.0
 
 
 class PoseVideoRenderer:
@@ -18,6 +24,10 @@ class PoseVideoRenderer:
 
     def __init__(self, sequence: PoseSequence) -> None:
         self._sequence = sequence
+        self._board_projector = BoardImageProjector(
+            sequence.board.size_mm,
+            sequence.calibration,
+        )
         self._visualizer = o3d.visualization.Visualizer()
         created = self._visualizer.create_window(
             window_name="Camera pose visualization",
@@ -28,6 +38,10 @@ class PoseVideoRenderer:
         if not created:
             raise RuntimeError("Open3D could not create a visualization context")
 
+        self._board_geometry = _board_image_geometry(
+            sequence.board.size_mm,
+            self._board_projector.image_size_px,
+        )
         self._camera_geometry: o3d.geometry.LineSet | None = None
         self._trajectory_geometry: o3d.geometry.LineSet | None = None
         self._configure_scene()
@@ -45,16 +59,25 @@ class PoseVideoRenderer:
             self._visualizer.destroy_window()
             raise RuntimeError(f"Could not create visualization video: {output_path}")
 
+        source_frames = read_video_frames(
+            self._sequence.video_path,
+            (pose.frame_index for pose in self._sequence.poses),
+            self._sequence.video_info.fps,
+        )
         trajectory: list[np.ndarray] = []
         try:
-            for pose_index, pose in enumerate(self._sequence.poses):
+            for pose_index, (pose, source_frame) in enumerate(
+                zip(self._sequence.poses, source_frames, strict=True)
+            ):
                 transform = pose.estimate.transform_board_from_camera
                 trajectory.append(transform[:3, 3].copy())
+                self._update_board_image(source_frame, transform)
                 self._update_camera_frustum(transform)
                 self._update_trajectory(trajectory)
                 frame = self._capture_frame()
                 if pose_index == 0:
                     _validate_render(frame)
+                _draw_video_inset(frame, source_frame.image)
                 _draw_overlay(frame, pose.frame_index, pose.timestamp_s, pose.estimate)
                 writer.write(frame)
         finally:
@@ -62,9 +85,7 @@ class PoseVideoRenderer:
             self._visualizer.destroy_window()
 
     def _configure_scene(self) -> None:
-        board = _board_mesh(self._sequence.board.size_mm)
-        board.paint_uniform_color([0.75, 0.75, 0.75])
-        self._visualizer.add_geometry(board)
+        self._visualizer.add_geometry(self._board_geometry)
 
         border = _board_border(self._sequence.board.size_mm)
         border.paint_uniform_color([0.1, 0.1, 0.1])
@@ -77,12 +98,27 @@ class PoseVideoRenderer:
         render_options = self._visualizer.get_render_option()
         render_options.background_color = np.asarray([0.95, 0.95, 0.95])
         render_options.line_width = 2.0
+        render_options.point_size = BOARD_POINT_SIZE_PX
         render_options.mesh_show_back_face = True
 
         radius = _scene_radius(self._sequence)
         _set_overview_camera(self._visualizer, radius)
         self._visualizer.poll_events()
         self._visualizer.update_renderer()
+
+    def _update_board_image(
+        self,
+        source_frame: SampledFrame,
+        transform_board_from_camera: np.ndarray,
+    ) -> None:
+        board_image = self._board_projector.project(
+            source_frame.image,
+            transform_board_from_camera,
+        )
+        rgb = cv2.cvtColor(board_image, cv2.COLOR_BGR2RGB)
+        colors = rgb.reshape(-1, 3).astype(np.float64) / 255.0
+        self._board_geometry.colors = o3d.utility.Vector3dVector(colors)
+        self._visualizer.update_geometry(self._board_geometry)
 
     def _update_camera_frustum(self, transform_board_from_camera: np.ndarray) -> None:
         if self._camera_geometry is not None:
@@ -138,25 +174,31 @@ def render_pose_video(sequence: PoseSequence, output_path: Path, fps: float) -> 
     PoseVideoRenderer(sequence).render(output_path, fps)
 
 
-def _board_mesh(size_mm: tuple[float, float]) -> o3d.geometry.TriangleMesh:
-    """Create an XY-plane board surface with its front normal pointing toward +Z."""
-    width, height = size_mm
-    vertices = np.asarray(
+def _board_image_geometry(
+    size_mm: tuple[float, float],
+    image_size_px: tuple[int, int],
+) -> o3d.geometry.PointCloud:
+    """Create a dense XY raster whose colors can be replaced by a rectified board image."""
+    board_width, board_height = size_mm
+    image_width, image_height = image_size_px
+    x_values = np.linspace(-board_width / 2.0, board_width / 2.0, image_width)
+    y_values = np.linspace(board_height / 2.0, -board_height / 2.0, image_height)
+    x_grid, y_grid = np.meshgrid(x_values, y_values)
+    points = np.column_stack(
         [
-            [-width / 2, -height / 2, 0.0],
-            [width / 2, -height / 2, 0.0],
-            [width / 2, height / 2, 0.0],
-            [-width / 2, height / 2, 0.0],
-        ],
-        dtype=np.float64,
+            x_grid.reshape(-1),
+            y_grid.reshape(-1),
+            np.zeros(image_width * image_height, dtype=np.float64),
+        ]
     )
-    triangles = np.asarray([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
-    mesh = o3d.geometry.TriangleMesh(
-        o3d.utility.Vector3dVector(vertices),
-        o3d.utility.Vector3iVector(triangles),
+    colors = np.full_like(points, 0.75, dtype=np.float64)
+    point_cloud = o3d.geometry.PointCloud(
+        o3d.utility.Vector3dVector(np.asarray(points, dtype=np.float64))
     )
-    mesh.compute_vertex_normals()
-    return mesh
+    point_cloud.colors = o3d.utility.Vector3dVector(
+        np.asarray(colors, dtype=np.float64)
+    )
+    return point_cloud
 
 
 def _board_border(size_mm: tuple[float, float]) -> o3d.geometry.LineSet:
@@ -296,6 +338,36 @@ def _scene_radius(sequence: PoseSequence) -> float:
         for pose in sequence.poses
     )
     return max(board_radius, camera_radius, 1.0)
+
+
+def _draw_video_inset(image: np.ndarray, source_frame: np.ndarray) -> None:
+    """Overlay the current source-video frame in a square at the top right."""
+    side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+    inset = np.full((side, side, 3), 245, dtype=np.uint8)
+    source_height, source_width = source_frame.shape[:2]
+    scale = min(side / source_width, side / source_height)
+    resized_width = max(1, int(round(source_width * scale)))
+    resized_height = max(1, int(round(source_height * scale)))
+    resized = cv2.resize(
+        source_frame,
+        (resized_width, resized_height),
+        interpolation=cv2.INTER_AREA,
+    )
+
+    inset_x = (side - resized_width) // 2
+    inset_y = (side - resized_height) // 2
+    inset[inset_y : inset_y + resized_height, inset_x : inset_x + resized_width] = resized
+
+    top = VIDEO_INSET_MARGIN_PX
+    left = RENDER_WIDTH - VIDEO_INSET_MARGIN_PX - side
+    image[top : top + side, left : left + side] = inset
+    cv2.rectangle(
+        image,
+        (left, top),
+        (left + side - 1, top + side - 1),
+        (40, 40, 40),
+        VIDEO_INSET_BORDER_PX,
+    )
 
 
 def _validate_render(image: np.ndarray) -> None:
