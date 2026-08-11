@@ -13,7 +13,7 @@ from reconstruction.pose import (  # noqa: E402
     estimate_video_poses,
     save_pose_sequence,
 )
-from reconstruction.visualization import render_pose_video  # noqa: E402
+from reconstruction.visualization import render_pose_video, show_pose_sequence  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,6 +32,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Output directory; defaults to <video-stem>_poses next to the video",
     )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Open an interactive Open3D viewer after saving the visualization video",
+    )
     return parser.parse_args()
 
 
@@ -48,6 +53,8 @@ def main() -> None:
     poses_path, metadata_path = save_pose_sequence(sequence, output_dir)
     visualization_path = output_dir / VISUALIZATION_FILENAME
     render_pose_video(sequence, visualization_path, args.fps)
+    if args.interactive:
+        show_pose_sequence(sequence)
 
     print(f"Sampled frames: {sequence.sampled_frame_count}")
     print(f"Valid poses: {len(sequence.poses)}")

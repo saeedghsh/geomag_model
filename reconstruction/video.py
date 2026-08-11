@@ -28,6 +28,36 @@ class SampledFrame:
     image: np.ndarray
 
 
+class IndexedVideoReader:
+    """Read individual video frames by source frame index."""
+
+    def __init__(self, path: Path, source_fps: float) -> None:
+        if source_fps <= 0:
+            raise ValueError("Source FPS must be positive")
+        self._source_fps = source_fps
+        self._capture = _open_video(path)
+
+    def read(self, frame_index: int) -> SampledFrame:
+        """Seek to and decode one source frame."""
+        if frame_index < 0:
+            raise ValueError("Frame index must be non-negative")
+        if not self._capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index):
+            raise RuntimeError(f"Could not seek to video frame {frame_index}")
+
+        success, image = self._capture.read()
+        if not success:
+            raise RuntimeError(f"Could not decode requested video frame {frame_index}")
+        return SampledFrame(
+            frame_index=frame_index,
+            timestamp_s=frame_index / self._source_fps,
+            image=image,
+        )
+
+    def close(self) -> None:
+        """Release the underlying video decoder."""
+        self._capture.release()
+
+
 def inspect_video(path: Path) -> VideoInfo:
     """Read video metadata without decoding the complete video."""
     capture = _open_video(path)

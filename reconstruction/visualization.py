@@ -8,7 +8,7 @@ import open3d as o3d
 
 from reconstruction.board_projection import BoardImageProjector
 from reconstruction.pose import PoseEstimate, PoseSequence
-from reconstruction.video import SampledFrame, read_video_frames
+from reconstruction.video import IndexedVideoReader, SampledFrame, read_video_frames
 
 RENDER_WIDTH = 1280
 RENDER_HEIGHT = 720
@@ -18,26 +18,26 @@ VIDEO_INSET_MARGIN_PX = 18
 VIDEO_INSET_BORDER_PX = 2
 BOARD_POINT_SIZE_PX = 2.0
 
+GLFW_KEY_RIGHT = 262
+GLFW_KEY_LEFT = 263
+GLFW_KEY_HOME = 268
+GLFW_KEY_END = 269
 
-class PoseVideoRenderer:
-    """Render a fixed overview of the board, camera frustum, and trajectory."""
 
-    def __init__(self, sequence: PoseSequence) -> None:
+class _PoseScene:
+    """Mutable Open3D scene shared by video and interactive visualization."""
+
+    def __init__(
+        self,
+        sequence: PoseSequence,
+        visualizer: o3d.visualization.Visualizer,
+    ) -> None:
         self._sequence = sequence
+        self._visualizer = visualizer
         self._board_projector = BoardImageProjector(
             sequence.board.size_mm,
             sequence.calibration,
         )
-        self._visualizer = o3d.visualization.Visualizer()
-        created = self._visualizer.create_window(
-            window_name="Camera pose visualization",
-            width=RENDER_WIDTH,
-            height=RENDER_HEIGHT,
-            visible=False,
-        )
-        if not created:
-            raise RuntimeError("Open3D could not create a visualization context")
-
         self._board_geometry = _board_image_geometry(
             sequence.board.size_mm,
             self._board_projector.image_size_px,
@@ -46,43 +46,18 @@ class PoseVideoRenderer:
         self._trajectory_geometry: o3d.geometry.LineSet | None = None
         self._configure_scene()
 
-    def render(self, output_path: Path, fps: float) -> None:
-        """Render all valid poses and encode them as an MP4 video."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        writer = cv2.VideoWriter(
-            str(output_path),
-            cv2.VideoWriter_fourcc(*"mp4v"),
-            fps,
-            (RENDER_WIDTH, RENDER_HEIGHT),
-        )
-        if not writer.isOpened():
-            self._visualizer.destroy_window()
-            raise RuntimeError(f"Could not create visualization video: {output_path}")
-
-        source_frames = read_video_frames(
-            self._sequence.video_path,
-            (pose.frame_index for pose in self._sequence.poses),
-            self._sequence.video_info.fps,
-        )
-        trajectory: list[np.ndarray] = []
-        try:
-            for pose_index, (pose, source_frame) in enumerate(
-                zip(self._sequence.poses, source_frames, strict=True)
-            ):
-                transform = pose.estimate.transform_board_from_camera
-                trajectory.append(transform[:3, 3].copy())
-                self._update_board_image(source_frame, transform)
-                self._update_camera_frustum(transform)
-                self._update_trajectory(trajectory)
-                frame = self._capture_frame()
-                if pose_index == 0:
-                    _validate_render(frame)
-                _draw_video_inset(frame, source_frame.image)
-                _draw_overlay(frame, pose.frame_index, pose.timestamp_s, pose.estimate)
-                writer.write(frame)
-        finally:
-            writer.release()
-            self._visualizer.destroy_window()
+    def show(self, pose_index: int, source_frame: SampledFrame) -> None:
+        """Display one pose while preserving the user's current 3D viewpoint."""
+        pose = self._sequence.poses[pose_index]
+        transform = pose.estimate.transform_board_from_camera
+        self._update_board_image(source_frame, transform)
+        self._update_camera_frustum(transform)
+        camera_centers = [
+            frame.estimate.transform_board_from_camera[:3, 3].copy()
+            for frame in self._sequence.poses[: pose_index + 1]
+        ]
+        self._update_trajectory(camera_centers)
+        self._visualizer.update_renderer()
 
     def _configure_scene(self) -> None:
         self._visualizer.add_geometry(self._board_geometry)
@@ -158,6 +133,56 @@ class PoseVideoRenderer:
             reset_bounding_box=False,
         )
 
+
+class PoseVideoRenderer:
+    """Render a fixed overview of the board, camera frustum, and trajectory."""
+
+    def __init__(self, sequence: PoseSequence) -> None:
+        self._sequence = sequence
+        self._visualizer = o3d.visualization.Visualizer()
+        created = self._visualizer.create_window(
+            window_name="Camera pose visualization",
+            width=RENDER_WIDTH,
+            height=RENDER_HEIGHT,
+            visible=False,
+        )
+        if not created:
+            raise RuntimeError("Open3D could not create a visualization context")
+        self._scene = _PoseScene(sequence, self._visualizer)
+
+    def render(self, output_path: Path, fps: float) -> None:
+        """Render all valid poses and encode them as an MP4 video."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        writer = cv2.VideoWriter(
+            str(output_path),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            fps,
+            (RENDER_WIDTH, RENDER_HEIGHT),
+        )
+        if not writer.isOpened():
+            self._visualizer.destroy_window()
+            raise RuntimeError(f"Could not create visualization video: {output_path}")
+
+        source_frames = read_video_frames(
+            self._sequence.video_path,
+            (pose.frame_index for pose in self._sequence.poses),
+            self._sequence.video_info.fps,
+        )
+        try:
+            for pose_index, (pose, source_frame) in enumerate(
+                zip(self._sequence.poses, source_frames, strict=True)
+            ):
+                self._scene.show(pose_index, source_frame)
+                frame = self._capture_frame()
+                if pose_index == 0:
+                    _validate_render(frame)
+                _draw_video_inset(frame, source_frame.image)
+                _draw_overlay(frame, pose.frame_index, pose.timestamp_s, pose.estimate)
+                writer.write(frame)
+        finally:
+            writer.release()
+            self._visualizer.destroy_window()
+
     def _capture_frame(self) -> np.ndarray:
         self._visualizer.poll_events()
         self._visualizer.update_renderer()
@@ -169,9 +194,89 @@ class PoseVideoRenderer:
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
+class PoseInteractiveViewer:
+    """Interactively inspect pose frames while freely navigating the 3D scene."""
+
+    def __init__(self, sequence: PoseSequence) -> None:
+        self._sequence = sequence
+        self._pose_index: int | None = None
+        self._frame_reader = IndexedVideoReader(
+            sequence.video_path,
+            sequence.video_info.fps,
+        )
+        self._visualizer = o3d.visualization.VisualizerWithKeyCallback()
+        created = self._visualizer.create_window(
+            window_name="Camera poses - Left/Right to step frames",
+            width=RENDER_WIDTH,
+            height=RENDER_HEIGHT,
+            visible=True,
+        )
+        if not created:
+            self._frame_reader.close()
+            raise RuntimeError("Open3D could not create an interactive visualization window")
+        self._scene = _PoseScene(sequence, self._visualizer)
+        self._register_callbacks()
+
+    def run(self) -> None:
+        """Open the viewer and block until the Open3D window is closed."""
+        self._show_pose(0)
+        _print_interactive_controls()
+        try:
+            self._visualizer.run()
+        finally:
+            self._frame_reader.close()
+            self._visualizer.destroy_window()
+
+    def _register_callbacks(self) -> None:
+        self._visualizer.register_key_callback(GLFW_KEY_LEFT, self._previous_pose)
+        self._visualizer.register_key_callback(GLFW_KEY_RIGHT, self._next_pose)
+        self._visualizer.register_key_callback(GLFW_KEY_HOME, self._first_pose)
+        self._visualizer.register_key_callback(GLFW_KEY_END, self._last_pose)
+        self._visualizer.register_key_callback(ord("J"), self._previous_pose)
+        self._visualizer.register_key_callback(ord("L"), self._next_pose)
+
+    def _previous_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
+        pose_index = 0 if self._pose_index is None else self._pose_index
+        self._show_pose(max(0, pose_index - 1))
+        return True
+
+    def _next_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
+        pose_index = 0 if self._pose_index is None else self._pose_index
+        self._show_pose(min(len(self._sequence.poses) - 1, pose_index + 1))
+        return True
+
+    def _first_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
+        self._show_pose(0)
+        return True
+
+    def _last_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
+        self._show_pose(len(self._sequence.poses) - 1)
+        return True
+
+    def _show_pose(self, pose_index: int) -> None:
+        if pose_index == self._pose_index:
+            return
+        self._pose_index = pose_index
+        pose = self._sequence.poses[pose_index]
+        source_frame = self._frame_reader.read(pose.frame_index)
+        self._scene.show(pose_index, source_frame)
+        self._visualizer.update_renderer()
+        print(
+            f"Pose {pose_index + 1}/{len(self._sequence.poses)} | "
+            f"source frame {pose.frame_index} | {pose.timestamp_s:.3f} s | "
+            f"markers {len(pose.estimate.marker_ids)} | "
+            f"RMSE {pose.estimate.reprojection_rmse_px:.3f} px"
+        )
+
+
 def render_pose_video(sequence: PoseSequence, output_path: Path, fps: float) -> None:
     """Render a pose sequence using Open3D and OpenCV video encoding."""
     PoseVideoRenderer(sequence).render(output_path, fps)
+
+
+def show_pose_sequence(sequence: PoseSequence) -> None:
+    """Open an interactive Open3D viewer for a pose sequence."""
+    PoseInteractiveViewer(sequence).run()
 
 
 def _board_image_geometry(
@@ -368,6 +473,17 @@ def _draw_video_inset(image: np.ndarray, source_frame: np.ndarray) -> None:
         (40, 40, 40),
         VIDEO_INSET_BORDER_PX,
     )
+
+
+
+def _print_interactive_controls() -> None:
+    print("Interactive controls:")
+    print("  Left / J   previous pose")
+    print("  Right / L  next pose")
+    print("  Home       first pose")
+    print("  End        last pose")
+    print("  Mouse      standard Open3D rotate/pan/zoom controls")
+    print("  Q / Esc    close viewer")
 
 
 def _validate_render(image: np.ndarray) -> None:
