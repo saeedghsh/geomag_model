@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import open3d as o3d
+from open3d.visualization import gui, rendering
 
 from reconstruction.board_projection import BoardImageProjector
 from reconstruction.pose import PoseEstimate, PoseSequence
@@ -18,10 +19,6 @@ VIDEO_INSET_MARGIN_PX = 18
 VIDEO_INSET_BORDER_PX = 2
 BOARD_POINT_SIZE_PX = 2.0
 
-GLFW_KEY_RIGHT = 262
-GLFW_KEY_LEFT = 263
-GLFW_KEY_HOME = 268
-GLFW_KEY_END = 269
 
 
 class _PoseScene:
@@ -195,7 +192,7 @@ class PoseVideoRenderer:
 
 
 class PoseInteractiveViewer:
-    """Interactively inspect pose frames while freely navigating the 3D scene."""
+    """Interactively inspect poses with a source-video overlay."""
 
     def __init__(self, sequence: PoseSequence) -> None:
         self._sequence = sequence
@@ -204,69 +201,183 @@ class PoseInteractiveViewer:
             sequence.video_path,
             sequence.video_info.fps,
         )
-        self._visualizer = o3d.visualization.VisualizerWithKeyCallback()
-        created = self._visualizer.create_window(
-            window_name="Camera poses - Left/Right to step frames",
-            width=RENDER_WIDTH,
-            height=RENDER_HEIGHT,
-            visible=True,
+
+        app = gui.Application.instance
+        self._window = app.create_window(
+            "Camera poses - Left/Right to step frames",
+            RENDER_WIDTH,
+            RENDER_HEIGHT,
         )
-        if not created:
-            self._frame_reader.close()
-            raise RuntimeError("Open3D could not create an interactive visualization window")
-        self._scene = _PoseScene(sequence, self._visualizer)
-        self._register_callbacks()
+        self._scene_widget = gui.SceneWidget()
+        self._scene_widget.scene = rendering.Open3DScene(self._window.renderer)
+        self._scene_widget.scene.set_background([0.95, 0.95, 0.95, 1.0])
+        self._scene_widget.scene.show_skybox(False)
+        self._window.add_child(self._scene_widget)
+
+        inset_side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+        initial_inset = np.full((inset_side, inset_side, 3), 245, dtype=np.uint8)
+        self._video_widget = gui.ImageWidget(_open3d_image(initial_inset))
+        self._window.add_child(self._video_widget)
+
+        self._board_projector = BoardImageProjector(
+            sequence.board.size_mm,
+            sequence.calibration,
+        )
+        self._board_geometry = _board_image_geometry(
+            sequence.board.size_mm,
+            self._board_projector.image_size_px,
+        )
+        self._board_material = _point_material(BOARD_POINT_SIZE_PX)
+        self._line_material = _line_material(2.0)
+        self._mesh_material = _mesh_material()
+        self._configure_scene()
+        self._window.set_on_layout(self._on_layout)
+        self._window.set_on_key(self._on_key)
 
     def run(self) -> None:
-        """Open the viewer and block until the Open3D window is closed."""
+        """Open the viewer and block until its window is closed."""
         self._show_pose(0)
         _print_interactive_controls()
         try:
-            self._visualizer.run()
+            gui.Application.instance.run()
         finally:
             self._frame_reader.close()
-            self._visualizer.destroy_window()
 
-    def _register_callbacks(self) -> None:
-        self._visualizer.register_key_callback(GLFW_KEY_LEFT, self._previous_pose)
-        self._visualizer.register_key_callback(GLFW_KEY_RIGHT, self._next_pose)
-        self._visualizer.register_key_callback(GLFW_KEY_HOME, self._first_pose)
-        self._visualizer.register_key_callback(GLFW_KEY_END, self._last_pose)
-        self._visualizer.register_key_callback(ord("J"), self._previous_pose)
-        self._visualizer.register_key_callback(ord("L"), self._next_pose)
+    def _configure_scene(self) -> None:
+        scene = self._scene_widget.scene
+        scene.add_geometry("board", self._board_geometry, self._board_material, False)
 
-    def _previous_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
+        border = _board_border(self._sequence.board.size_mm)
+        border.paint_uniform_color([0.1, 0.1, 0.1])
+        scene.add_geometry("board_border", border, self._line_material)
+
+        axis_size = 0.18 * max(self._sequence.board.size_mm)
+        axes = o3d.geometry.TriangleMesh.create_coordinate_frame(size=axis_size)
+        scene.add_geometry("axes", axes, self._mesh_material)
+
+        radius = _scene_radius(self._sequence)
+        center = np.asarray([0.0, 0.0, 0.12 * radius], dtype=np.float32)
+        eye = np.asarray([1.35 * radius, -1.35 * radius, 1.15 * radius], dtype=np.float32)
+        up = np.asarray([0.0, 0.0, 1.0], dtype=np.float32)
+        self._scene_widget.look_at(center, eye, up)
+
+    def _on_layout(self, _layout_context: gui.LayoutContext) -> None:
+        content = self._window.content_rect
+        self._scene_widget.frame = content
+
+        side = int(round(content.width * VIDEO_INSET_WIDTH_FRACTION))
+        side = max(1, min(side, content.height - 2 * VIDEO_INSET_MARGIN_PX))
+        self._video_widget.frame = gui.Rect(
+            content.x + content.width - VIDEO_INSET_MARGIN_PX - side,
+            content.y + VIDEO_INSET_MARGIN_PX,
+            side,
+            side,
+        )
+
+    def _on_key(self, event: gui.KeyEvent) -> bool:
+        if event.type != gui.KeyEvent.Type.DOWN:
+            return False
+
+        key = event.key
+        if key in (gui.KeyName.LEFT, gui.KeyName.J):
+            self._step_pose(-1)
+            return True
+        if key in (gui.KeyName.RIGHT, gui.KeyName.L):
+            self._step_pose(1)
+            return True
+        if key == gui.KeyName.HOME:
+            self._show_pose(0)
+            return True
+        if key == gui.KeyName.END:
+            self._show_pose(len(self._sequence.poses) - 1)
+            return True
+        if key in (gui.KeyName.Q, gui.KeyName.ESCAPE):
+            self._window.close()
+            return True
+        return False
+
+    def _step_pose(self, offset: int) -> None:
         pose_index = 0 if self._pose_index is None else self._pose_index
-        self._show_pose(max(0, pose_index - 1))
-        return True
-
-    def _next_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
-        pose_index = 0 if self._pose_index is None else self._pose_index
-        self._show_pose(min(len(self._sequence.poses) - 1, pose_index + 1))
-        return True
-
-    def _first_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
-        self._show_pose(0)
-        return True
-
-    def _last_pose(self, _visualizer: o3d.visualization.Visualizer) -> bool:
-        self._show_pose(len(self._sequence.poses) - 1)
-        return True
+        self._show_pose(
+            min(
+                len(self._sequence.poses) - 1,
+                max(0, pose_index + offset),
+            )
+        )
 
     def _show_pose(self, pose_index: int) -> None:
         if pose_index == self._pose_index:
             return
+
         self._pose_index = pose_index
         pose = self._sequence.poses[pose_index]
         source_frame = self._frame_reader.read(pose.frame_index)
-        self._scene.show(pose_index, source_frame)
-        self._visualizer.update_renderer()
+        transform = pose.estimate.transform_board_from_camera
+        self._update_board(source_frame, transform)
+        self._update_camera(transform)
+        self._update_trajectory(pose_index)
+        self._update_video_overlay(source_frame.image)
+        self._scene_widget.force_redraw()
+        self._window.post_redraw()
         print(
             f"Pose {pose_index + 1}/{len(self._sequence.poses)} | "
             f"source frame {pose.frame_index} | {pose.timestamp_s:.3f} s | "
             f"markers {len(pose.estimate.marker_ids)} | "
             f"RMSE {pose.estimate.reprojection_rmse_px:.3f} px"
         )
+
+    def _update_board(
+        self,
+        source_frame: SampledFrame,
+        transform_board_from_camera: np.ndarray,
+    ) -> None:
+        board_image = self._board_projector.project(
+            source_frame.image,
+            transform_board_from_camera,
+        )
+        rgb = cv2.cvtColor(board_image, cv2.COLOR_BGR2RGB)
+        colors = rgb.reshape(-1, 3).astype(np.float64) / 255.0
+        self._board_geometry.colors = o3d.utility.Vector3dVector(colors)
+
+        scene = self._scene_widget.scene
+        scene.remove_geometry("board")
+        scene.add_geometry("board", self._board_geometry, self._board_material, False)
+
+    def _update_camera(self, transform_board_from_camera: np.ndarray) -> None:
+        scene = self._scene_widget.scene
+        if scene.has_geometry("camera"):
+            scene.remove_geometry("camera")
+
+        frustum_depth = 0.18 * max(self._sequence.board.size_mm)
+        camera = _camera_frustum(
+            transform_board_from_camera,
+            self._sequence.calibration.camera_matrix,
+            self._sequence.calibration.image_size_px,
+            frustum_depth,
+        )
+        camera.paint_uniform_color([0.05, 0.25, 0.85])
+        scene.add_geometry("camera", camera, self._line_material)
+
+    def _update_trajectory(self, pose_index: int) -> None:
+        scene = self._scene_widget.scene
+        if scene.has_geometry("trajectory"):
+            scene.remove_geometry("trajectory")
+
+        camera_centers = [
+            pose.estimate.transform_board_from_camera[:3, 3].copy()
+            for pose in self._sequence.poses[: pose_index + 1]
+        ]
+        if len(camera_centers) < 2:
+            return
+
+        trajectory = _trajectory(camera_centers)
+        trajectory.paint_uniform_color([0.8, 0.15, 0.05])
+        scene.add_geometry("trajectory", trajectory, self._line_material)
+
+    def _update_video_overlay(self, source_frame: np.ndarray) -> None:
+        side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+        inset = _make_video_inset(source_frame, side)
+        self._video_widget.update_image(_open3d_image(inset))
 
 
 def render_pose_video(sequence: PoseSequence, output_path: Path, fps: float) -> None:
@@ -276,6 +387,7 @@ def render_pose_video(sequence: PoseSequence, output_path: Path, fps: float) -> 
 
 def show_pose_sequence(sequence: PoseSequence) -> None:
     """Open an interactive Open3D viewer for a pose sequence."""
+    gui.Application.instance.initialize()
     PoseInteractiveViewer(sequence).run()
 
 
@@ -448,6 +560,14 @@ def _scene_radius(sequence: PoseSequence) -> float:
 def _draw_video_inset(image: np.ndarray, source_frame: np.ndarray) -> None:
     """Overlay the current source-video frame in a square at the top right."""
     side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+    inset = _make_video_inset(source_frame, side)
+    top = VIDEO_INSET_MARGIN_PX
+    left = RENDER_WIDTH - VIDEO_INSET_MARGIN_PX - side
+    image[top : top + side, left : left + side] = inset
+
+
+def _make_video_inset(source_frame: np.ndarray, side: int) -> np.ndarray:
+    """Create the square, letterboxed source-video inset used by both viewers."""
     inset = np.full((side, side, 3), 245, dtype=np.uint8)
     source_height, source_width = source_frame.shape[:2]
     scale = min(side / source_width, side / source_height)
@@ -462,18 +582,40 @@ def _draw_video_inset(image: np.ndarray, source_frame: np.ndarray) -> None:
     inset_x = (side - resized_width) // 2
     inset_y = (side - resized_height) // 2
     inset[inset_y : inset_y + resized_height, inset_x : inset_x + resized_width] = resized
-
-    top = VIDEO_INSET_MARGIN_PX
-    left = RENDER_WIDTH - VIDEO_INSET_MARGIN_PX - side
-    image[top : top + side, left : left + side] = inset
     cv2.rectangle(
-        image,
-        (left, top),
-        (left + side - 1, top + side - 1),
+        inset,
+        (0, 0),
+        (side - 1, side - 1),
         (40, 40, 40),
         VIDEO_INSET_BORDER_PX,
     )
+    return inset
 
+
+def _open3d_image(image_bgr: np.ndarray) -> o3d.geometry.Image:
+    """Convert an OpenCV BGR image to an Open3D RGB image."""
+    rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+    return o3d.geometry.Image(np.ascontiguousarray(rgb))
+
+
+def _point_material(point_size: float) -> rendering.MaterialRecord:
+    material = rendering.MaterialRecord()
+    material.shader = "defaultUnlit"
+    material.point_size = point_size
+    return material
+
+
+def _line_material(line_width: float) -> rendering.MaterialRecord:
+    material = rendering.MaterialRecord()
+    material.shader = "unlitLine"
+    material.line_width = line_width
+    return material
+
+
+def _mesh_material() -> rendering.MaterialRecord:
+    material = rendering.MaterialRecord()
+    material.shader = "defaultUnlit"
+    return material
 
 
 def _print_interactive_controls() -> None:
