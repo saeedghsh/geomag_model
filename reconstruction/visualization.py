@@ -8,7 +8,7 @@ import open3d as o3d
 from open3d.visualization import gui, rendering
 
 from reconstruction.board_projection import BoardImageProjector
-from reconstruction.pose import PoseEstimate, PoseSequence
+from reconstruction.pose import PoseFrame, PoseSequence
 from reconstruction.video import IndexedVideoReader, SampledFrame, read_video_frames
 
 RENDER_WIDTH = 1280
@@ -174,7 +174,12 @@ class PoseVideoRenderer:
                 if pose_index == 0:
                     _validate_render(frame)
                 _draw_video_inset(frame, source_frame.image)
-                _draw_overlay(frame, pose.frame_index, pose.timestamp_s, pose.estimate)
+                _draw_overlay(
+                    frame,
+                    pose_index,
+                    len(self._sequence.poses),
+                    pose,
+                )
                 writer.write(frame)
         finally:
             writer.release()
@@ -218,6 +223,11 @@ class PoseInteractiveViewer:
         initial_inset = np.full((inset_side, inset_side, 3), 245, dtype=np.uint8)
         self._video_widget = gui.ImageWidget(_open3d_image(initial_inset))
         self._window.add_child(self._video_widget)
+
+        self._status_label = gui.Label("")
+        self._status_label.text_color = gui.Color(0.08, 0.08, 0.08)
+        self._status_label.background_color = gui.Color(0.96, 0.96, 0.96, 0.90)
+        self._window.add_child(self._status_label)
 
         self._board_projector = BoardImageProjector(
             sequence.board.size_mm,
@@ -274,6 +284,17 @@ class PoseInteractiveViewer:
             side,
         )
 
+        status_width = max(
+            1,
+            content.width - side - 3 * VIDEO_INSET_MARGIN_PX,
+        )
+        self._status_label.frame = gui.Rect(
+            content.x + VIDEO_INSET_MARGIN_PX,
+            content.y + VIDEO_INSET_MARGIN_PX,
+            status_width,
+            34,
+        )
+
     def _on_key(self, event: gui.KeyEvent) -> bool:
         if event.type != gui.KeyEvent.Type.DOWN:
             return False
@@ -317,14 +338,13 @@ class PoseInteractiveViewer:
         self._update_camera(transform)
         self._update_trajectory(pose_index)
         self._update_video_overlay(source_frame.image)
+        self._status_label.text = _pose_status_text(
+            pose_index,
+            len(self._sequence.poses),
+            pose,
+        )
         self._scene_widget.force_redraw()
         self._window.post_redraw()
-        print(
-            f"Pose {pose_index + 1}/{len(self._sequence.poses)} | "
-            f"source frame {pose.frame_index} | {pose.timestamp_s:.3f} s | "
-            f"markers {len(pose.estimate.marker_ids)} | "
-            f"RMSE {pose.estimate.reprojection_rmse_px:.3f} px"
-        )
 
     def _update_board(
         self,
@@ -640,21 +660,51 @@ def _validate_render(image: np.ndarray) -> None:
 
 def _draw_overlay(
     image: np.ndarray,
-    frame_index: int,
-    timestamp_s: float,
-    estimate: PoseEstimate,
+    pose_index: int,
+    pose_count: int,
+    pose: PoseFrame,
 ) -> None:
-    text = (
-        f"frame={frame_index}  t={timestamp_s:.2f}s  markers={len(estimate.marker_ids)}  "
-        f"reproj={estimate.reprojection_rmse_px:.2f}px"
+    text = _pose_status_text(pose_index, pose_count, pose)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.65
+    thickness = 2
+    (text_width, text_height), baseline = cv2.getTextSize(
+        text,
+        font,
+        font_scale,
+        thickness,
+    )
+    left = 18
+    top = 18
+    padding_x = 10
+    padding_y = 8
+    cv2.rectangle(
+        image,
+        (left, top),
+        (
+            left + text_width + 2 * padding_x,
+            top + text_height + baseline + 2 * padding_y,
+        ),
+        (245, 245, 245),
+        -1,
     )
     cv2.putText(
         image,
         text,
-        (24, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
+        (left + padding_x, top + padding_y + text_height),
+        font,
+        font_scale,
         (20, 20, 20),
-        2,
+        thickness,
         cv2.LINE_AA,
+    )
+
+
+def _pose_status_text(pose_index: int, pose_count: int, pose: PoseFrame) -> str:
+    estimate = pose.estimate
+    return (
+        f"Pose {pose_index + 1}/{pose_count} | "
+        f"source frame {pose.frame_index} | {pose.timestamp_s:.3f} s | "
+        f"markers {len(estimate.marker_ids)} | "
+        f"RMSE {estimate.reprojection_rmse_px:.3f} px"
     )
