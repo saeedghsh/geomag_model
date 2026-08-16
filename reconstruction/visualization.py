@@ -338,11 +338,13 @@ class PoseInteractiveViewer:
         self._update_camera(transform)
         self._update_trajectory(pose_index)
         self._update_video_overlay(source_frame.image)
-        self._status_label.text = _pose_status_text(
+        status = _pose_status_text(
             pose_index,
             len(self._sequence.poses),
             pose,
         )
+        self._status_label.text = status
+        print(status)
         self._scene_widget.force_redraw()
         self._window.post_redraw()
 
