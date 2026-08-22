@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from calibration.aruco import create_detector, detect_markers
-from calibration.custom_board import CustomBoard
+from calibration.custom_board import MARKER_CORNER_COUNT, CustomBoard
 from calibration.intrinsics import CameraCalibration
 from calibration.io import save_yaml
 from reconstruction.video import VideoInfo, inspect_video, sample_video
@@ -28,8 +28,22 @@ class PoseEstimate:
 
     transform_board_from_camera: np.ndarray
     marker_ids: tuple[int, ...]
+    image_corners_px: np.ndarray
+    inlier_corner_mask: np.ndarray
     inlier_corner_count: int
     reprojection_rmse_px: float
+
+    @property
+    def corner_count(self) -> int:
+        """Number of matched marker corners submitted to PnP."""
+        return int(self.image_corners_px.shape[0] * self.image_corners_px.shape[1])
+
+    @property
+    def inlier_ratio(self) -> float:
+        """Fraction of matched corners retained by PnP RANSAC."""
+        if self.corner_count == 0:
+            return 0.0
+        return self.inlier_corner_count / self.corner_count
 
 
 @dataclass(frozen=True)
@@ -95,6 +109,12 @@ class BoardPoseEstimator:
             return None
 
         inlier_indices = np.asarray(inliers, dtype=np.int32).reshape(-1)
+        image_corners_px = image_points.reshape(
+            len(marker_ids), MARKER_CORNER_COUNT, 2
+        ).copy()
+        inlier_corner_mask = np.zeros(len(image_points), dtype=np.bool_)
+        inlier_corner_mask[inlier_indices] = True
+        inlier_corner_mask = inlier_corner_mask.reshape(len(marker_ids), MARKER_CORNER_COUNT)
         inlier_object_points = object_points[inlier_indices]
         inlier_image_points = image_points[inlier_indices]
         rvec, tvec = cv2.solvePnPRefineLM(
@@ -117,6 +137,8 @@ class BoardPoseEstimator:
         return PoseEstimate(
             transform_board_from_camera=transform_board_from_camera,
             marker_ids=tuple(marker_ids),
+            image_corners_px=image_corners_px,
+            inlier_corner_mask=inlier_corner_mask,
             inlier_corner_count=len(inlier_indices),
             reprojection_rmse_px=reprojection_rmse,
         )
@@ -191,7 +213,9 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
             "timestamp_s": pose.timestamp_s,
             "marker_count": len(pose.estimate.marker_ids),
             "marker_ids": list(pose.estimate.marker_ids),
+            "corner_count": pose.estimate.corner_count,
             "inlier_corner_count": pose.estimate.inlier_corner_count,
+            "inlier_ratio": pose.estimate.inlier_ratio,
             "reprojection_rmse_px": pose.estimate.reprojection_rmse_px,
         }
         for pose_index, pose in enumerate(sequence.poses)

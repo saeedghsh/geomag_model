@@ -18,6 +18,9 @@ VIDEO_INSET_WIDTH_FRACTION = 0.20
 VIDEO_INSET_MARGIN_PX = 18
 VIDEO_INSET_BORDER_PX = 2
 BOARD_POINT_SIZE_PX = 2.0
+VIDEO_PAIR_GAP_PX = 8
+MATCH_LINE_THICKNESS_PX = 1
+MATCH_POINT_RADIUS_PX = 2
 
 
 
@@ -219,10 +222,22 @@ class PoseInteractiveViewer:
         self._scene_widget.scene.show_skybox(False)
         self._window.add_child(self._scene_widget)
 
+        self._show_corner_matches = True
+        self._previous_source_image: np.ndarray | None = None
+        self._current_source_image: np.ndarray | None = None
         inset_side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
-        initial_inset = np.full((inset_side, inset_side, 3), 245, dtype=np.uint8)
+        initial_inset = np.full(
+            (inset_side, 2 * inset_side + VIDEO_PAIR_GAP_PX, 3),
+            245,
+            dtype=np.uint8,
+        )
         self._video_widget = gui.ImageWidget(_open3d_image(initial_inset))
         self._window.add_child(self._video_widget)
+
+        self._matches_checkbox = gui.Checkbox("Show corner matches")
+        self._matches_checkbox.checked = True
+        self._matches_checkbox.set_on_checked(self._on_matches_checked)
+        self._window.add_child(self._matches_checkbox)
 
         self._status_label = gui.Label("")
         self._status_label.text_color = gui.Color(0.08, 0.08, 0.08)
@@ -277,16 +292,25 @@ class PoseInteractiveViewer:
 
         side = int(round(content.width * VIDEO_INSET_WIDTH_FRACTION))
         side = max(1, min(side, content.height - 2 * VIDEO_INSET_MARGIN_PX))
+        pair_width = 2 * side + VIDEO_PAIR_GAP_PX
+        pair_left = content.x + content.width - VIDEO_INSET_MARGIN_PX - pair_width
         self._video_widget.frame = gui.Rect(
-            content.x + content.width - VIDEO_INSET_MARGIN_PX - side,
+            pair_left,
             content.y + VIDEO_INSET_MARGIN_PX,
+            pair_width,
             side,
-            side,
+        )
+
+        self._matches_checkbox.frame = gui.Rect(
+            pair_left,
+            content.y + VIDEO_INSET_MARGIN_PX + side + 6,
+            min(pair_width, 190),
+            28,
         )
 
         status_width = max(
             1,
-            content.width - side - 3 * VIDEO_INSET_MARGIN_PX,
+            content.width - pair_width - 3 * VIDEO_INSET_MARGIN_PX,
         )
         self._status_label.frame = gui.Rect(
             content.x + VIDEO_INSET_MARGIN_PX,
@@ -332,12 +356,22 @@ class PoseInteractiveViewer:
 
         self._pose_index = pose_index
         pose = self._sequence.poses[pose_index]
+        previous_pose = self._sequence.poses[pose_index - 1] if pose_index > 0 else None
+        previous_source_frame = (
+            self._frame_reader.read(previous_pose.frame_index)
+            if previous_pose is not None
+            else None
+        )
         source_frame = self._frame_reader.read(pose.frame_index)
+        self._previous_source_image = (
+            previous_source_frame.image if previous_source_frame is not None else None
+        )
+        self._current_source_image = source_frame.image
         transform = pose.estimate.transform_board_from_camera
         self._update_board(source_frame, transform)
         self._update_camera(transform)
         self._update_trajectory(pose_index)
-        self._update_video_overlay(source_frame.image)
+        self._update_video_overlay()
         status = _pose_status_text(
             pose_index,
             len(self._sequence.poses),
@@ -396,9 +430,28 @@ class PoseInteractiveViewer:
         trajectory.paint_uniform_color([0.8, 0.15, 0.05])
         scene.add_geometry("trajectory", trajectory, self._line_material)
 
-    def _update_video_overlay(self, source_frame: np.ndarray) -> None:
+    def _on_matches_checked(self, checked: bool) -> None:
+        self._show_corner_matches = checked
+        self._update_video_overlay()
+        self._window.post_redraw()
+
+    def _update_video_overlay(self) -> None:
+        if self._pose_index is None or self._current_source_image is None:
+            return
+
+        current_pose = self._sequence.poses[self._pose_index]
+        previous_pose = (
+            self._sequence.poses[self._pose_index - 1] if self._pose_index > 0 else None
+        )
         side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
-        inset = _make_video_inset(source_frame, side)
+        inset = _make_video_pair(
+            self._previous_source_image,
+            self._current_source_image,
+            previous_pose,
+            current_pose,
+            side,
+            self._show_corner_matches,
+        )
         self._video_widget.update_image(_open3d_image(inset))
 
 
@@ -614,6 +667,162 @@ def _make_video_inset(source_frame: np.ndarray, side: int) -> np.ndarray:
     return inset
 
 
+def _make_video_pair(
+    previous_frame: np.ndarray | None,
+    current_frame: np.ndarray,
+    previous_pose: PoseFrame | None,
+    current_pose: PoseFrame,
+    side: int,
+    draw_matches: bool,
+) -> np.ndarray:
+    """Place previous/current frames side by side and optionally draw corner matches."""
+    current_inset, current_scale, current_x, current_y = _letterbox_video_frame(
+        current_frame,
+        side,
+    )
+    if previous_frame is None:
+        previous_inset = np.full((side, side, 3), 245, dtype=np.uint8)
+        cv2.putText(
+            previous_inset,
+            "no previous pose",
+            (12, max(24, side // 2)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (80, 80, 80),
+            1,
+            cv2.LINE_AA,
+        )
+        previous_scale = 1.0
+        previous_x = 0
+        previous_y = 0
+    else:
+        previous_inset, previous_scale, previous_x, previous_y = _letterbox_video_frame(
+            previous_frame,
+            side,
+        )
+
+    pair = np.full((side, 2 * side + VIDEO_PAIR_GAP_PX, 3), 245, dtype=np.uint8)
+    pair[:, :side] = previous_inset
+    current_left = side + VIDEO_PAIR_GAP_PX
+    pair[:, current_left : current_left + side] = current_inset
+
+    if draw_matches and previous_pose is not None and previous_frame is not None:
+        _draw_temporal_corner_matches(
+            pair,
+            previous_pose,
+            current_pose,
+            previous_scale,
+            previous_x,
+            previous_y,
+            current_scale,
+            current_left + current_x,
+            current_y,
+        )
+    return pair
+
+
+def _letterbox_video_frame(
+    source_frame: np.ndarray,
+    side: int,
+) -> tuple[np.ndarray, float, int, int]:
+    """Letterbox a video frame and return the source-to-inset coordinate transform."""
+    inset = np.full((side, side, 3), 245, dtype=np.uint8)
+    source_height, source_width = source_frame.shape[:2]
+    scale = min(side / source_width, side / source_height)
+    resized_width = max(1, int(round(source_width * scale)))
+    resized_height = max(1, int(round(source_height * scale)))
+    resized = cv2.resize(
+        source_frame,
+        (resized_width, resized_height),
+        interpolation=cv2.INTER_AREA,
+    )
+    inset_x = (side - resized_width) // 2
+    inset_y = (side - resized_height) // 2
+    inset[inset_y : inset_y + resized_height, inset_x : inset_x + resized_width] = resized
+    cv2.rectangle(
+        inset,
+        (0, 0),
+        (side - 1, side - 1),
+        (40, 40, 40),
+        VIDEO_INSET_BORDER_PX,
+    )
+    return inset, scale, inset_x, inset_y
+
+
+def _draw_temporal_corner_matches(
+    image: np.ndarray,
+    previous_pose: PoseFrame,
+    current_pose: PoseFrame,
+    previous_scale: float,
+    previous_x: int,
+    previous_y: int,
+    current_scale: float,
+    current_x: int,
+    current_y: int,
+) -> None:
+    """Draw common ArUco marker corners between consecutive valid pose frames."""
+    previous_corners_by_id = {
+        marker_id: corners
+        for marker_id, corners in zip(
+            previous_pose.estimate.marker_ids,
+            previous_pose.estimate.image_corners_px,
+            strict=True,
+        )
+    }
+
+    for marker_id, current_corners, current_inliers in zip(
+        current_pose.estimate.marker_ids,
+        current_pose.estimate.image_corners_px,
+        current_pose.estimate.inlier_corner_mask,
+        strict=True,
+    ):
+        previous_corners = previous_corners_by_id.get(marker_id)
+        if previous_corners is None:
+            continue
+
+        for previous_corner, current_corner, is_inlier in zip(
+            previous_corners,
+            current_corners,
+            current_inliers,
+            strict=True,
+        ):
+            previous_point = _scaled_image_point(
+                previous_corner,
+                previous_scale,
+                previous_x,
+                previous_y,
+            )
+            current_point = _scaled_image_point(
+                current_corner,
+                current_scale,
+                current_x,
+                current_y,
+            )
+            color = (40, 170, 40) if bool(is_inlier) else (40, 40, 220)
+            cv2.line(
+                image,
+                previous_point,
+                current_point,
+                color,
+                MATCH_LINE_THICKNESS_PX,
+                cv2.LINE_AA,
+            )
+            cv2.circle(image, previous_point, MATCH_POINT_RADIUS_PX, color, -1, cv2.LINE_AA)
+            cv2.circle(image, current_point, MATCH_POINT_RADIUS_PX, color, -1, cv2.LINE_AA)
+
+
+def _scaled_image_point(
+    point: np.ndarray,
+    scale: float,
+    offset_x: int,
+    offset_y: int,
+) -> tuple[int, int]:
+    return (
+        int(round(float(point[0]) * scale)) + offset_x,
+        int(round(float(point[1]) * scale)) + offset_y,
+    )
+
+
 def _open3d_image(image_bgr: np.ndarray) -> o3d.geometry.Image:
     """Convert an OpenCV BGR image to an Open3D RGB image."""
     rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
@@ -708,5 +917,8 @@ def _pose_status_text(pose_index: int, pose_count: int, pose: PoseFrame) -> str:
         f"Pose {pose_index + 1}/{pose_count} | "
         f"source frame {pose.frame_index} | {pose.timestamp_s:.3f} s | "
         f"markers {len(estimate.marker_ids)} | "
+        f"corners {estimate.corner_count} | "
+        f"inliers {estimate.inlier_corner_count} | "
+        f"ratio {100.0 * estimate.inlier_ratio:.1f}% | "
         f"RMSE {estimate.reprojection_rmse_px:.3f} px"
     )
