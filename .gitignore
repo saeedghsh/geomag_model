@@ -25,3 +25,6 @@ assets/aruco/*
 data/calibration/*/videos/*
 data/calibration/*/images/*
 !data/calibration/*/images/.gitkeep
+
+# design captures
+data/designs/*
