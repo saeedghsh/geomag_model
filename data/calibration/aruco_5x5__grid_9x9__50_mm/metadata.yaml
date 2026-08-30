@@ -1,6 +1,0 @@
-dictionary: DICT_5X5_100
-grid_shape: [9, 9]
-marker_size_mm: 50.0
-marker_spacing_mm: 10.0
-board_size_mm: [550.0, 550.0]
-margin_mm: [10.0, 10.0]
