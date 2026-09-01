@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Estimate board-relative camera poses from a sampled video."""
+"""Estimate ordered-board-relative camera poses from a sampled video."""
 
 import argparse
 import sys
@@ -23,11 +23,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fps", type=float, required=True, help="Video sampling rate")
     parser.add_argument("--calibration", type=Path, required=True, help="Camera calibration YAML")
     parser.add_argument(
-        "--board",
-        type=Path,
-        help="Custom board YAML; defaults to board_file from camera calibration",
-    )
-    parser.add_argument(
         "--output-dir",
         type=Path,
         help="Output directory; defaults to <video-stem>_poses next to the video",
@@ -48,7 +43,6 @@ def main() -> None:
         video_path=args.video,
         sample_fps=args.fps,
         calibration_path=args.calibration,
-        board_path=args.board,
     )
     poses_path, metadata_path = save_pose_sequence(sequence, output_dir)
     visualization_path = output_dir / VISUALIZATION_FILENAME

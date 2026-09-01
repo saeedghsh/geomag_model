@@ -1,4 +1,4 @@
-"""Build a custom ArUco board definition from a frontal reference image."""
+"""Canonical ordered ArUco board geometry in the project coordinate frame."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -8,17 +8,18 @@ from typing import Any
 import cv2
 import numpy as np
 
-from calibration.aruco import create_detector, detect_markers
-from calibration.io import list_images, load_yaml, save_yaml
+from calibration.aruco import dictionary_from_name
+from calibration.io import load_yaml
 
 METADATA_FILENAME = "metadata.yaml"
-BOARD_FILENAME = "custom_aruco_board.yaml"
 PAIR_SIZE = 2
+MARKER_CORNER_COUNT = 4
+POINT_DIMENSIONS = 3
 
 
 @dataclass(frozen=True)
 class BoardMetadata:
-    """Fundamental dictionary and marker-grid parameters."""
+    """Fundamental dictionary and ordered marker-grid parameters."""
 
     dictionary: str
     rows: int
@@ -39,6 +40,15 @@ class BoardMetadata:
         )
         metadata.validate()
         return metadata
+
+    def to_mapping(self) -> dict[str, Any]:
+        """Serialize only the fundamental board parameters."""
+        return {
+            "dictionary": self.dictionary,
+            "grid_shape": [self.rows, self.columns],
+            "marker_size_mm": self.marker_size_mm,
+            "marker_spacing_mm": self.marker_spacing_mm,
+        }
 
     @property
     def marker_count(self) -> int:
@@ -67,132 +77,124 @@ class BoardMetadata:
 
     def validate(self) -> None:
         """Validate fundamental marker-grid parameters."""
+        if not self.dictionary:
+            raise ValueError("dictionary must not be empty")
         if self.rows <= 0 or self.columns <= 0:
             raise ValueError("grid_shape values must be positive")
         if self.marker_size_mm <= 0 or self.marker_spacing_mm < 0:
             raise ValueError("Marker size must be positive and spacing non-negative")
 
 
-def build_custom_board(base_path: Path) -> Path:
-    """Infer marker placement/orientation and save a custom board definition."""
-    metadata = BoardMetadata.from_mapping(load_yaml(base_path / METADATA_FILENAME))
-    reference_image_path = list_images(base_path / "images")[0]
-    image = cv2.imread(str(reference_image_path))
-    if image is None:
-        raise RuntimeError(f"Failed to read reference image: {reference_image_path}")
+@dataclass(frozen=True)
+class OrderedArucoBoard:
+    """Standard GridBoard geometry centered in the project board frame."""
 
-    detector = create_detector(metadata.dictionary)
-    corners, ids = detect_markers(image, detector)
-    if len(ids) == 0:
-        raise RuntimeError(f"No ArUco markers detected in {reference_image_path}")
-    if len(set(ids.tolist())) != len(ids):
-        raise RuntimeError("Duplicate ArUco IDs detected in the reference image")
+    metadata: BoardMetadata
+    opencv_board: Any
+    marker_corners: dict[int, np.ndarray]
 
-    centers = np.asarray([marker_corners.mean(axis=0) for marker_corners in corners])
-    column_indices = _cluster_axis(centers[:, 0], metadata.columns)
-    row_indices = _cluster_axis(centers[:, 1], metadata.rows)
-    cells = list(zip(row_indices.tolist(), column_indices.tolist(), strict=True))
-    if len(set(cells)) != len(cells):
-        raise RuntimeError("Multiple markers were assigned to the same grid cell")
+    @classmethod
+    def load(cls, path: Path) -> "OrderedArucoBoard":
+        """Load canonical metadata and construct the ordered board."""
+        return cls.from_mapping(load_yaml(path))
 
-    markers = [
-        _marker_entry(marker_id, marker_corners, row, column, metadata)
-        for marker_id, marker_corners, (row, column) in zip(ids, corners, cells, strict=True)
-    ]
-    markers.sort(key=lambda marker: marker["grid_cell"])
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> "OrderedArucoBoard":
+        """Construct the ordered board from an inline metadata mapping."""
+        return cls.from_metadata(BoardMetadata.from_mapping(data))
 
-    occupied_cells = {tuple(marker["grid_cell"]) for marker in markers}
-    missing_cells = [
-        [row, column]
-        for row in range(metadata.rows)
-        for column in range(metadata.columns)
-        if (row, column) not in occupied_cells
-    ]
+    @classmethod
+    def from_metadata(cls, metadata: BoardMetadata) -> "OrderedArucoBoard":
+        """Construct OpenCV geometry and transform it into the centered project frame."""
+        dictionary = dictionary_from_name(metadata.dictionary)
+        opencv_board = cv2.aruco.GridBoard(
+            (metadata.columns, metadata.rows),
+            metadata.marker_size_mm,
+            metadata.marker_spacing_mm,
+            dictionary,
+        )
+        marker_ids = np.asarray(opencv_board.getIds(), dtype=np.int32).reshape(-1)
+        expected_ids = np.arange(metadata.marker_count, dtype=np.int32)
+        if not np.array_equal(marker_ids, expected_ids):
+            raise RuntimeError("OpenCV GridBoard did not produce row-major marker IDs")
 
-    output_path = base_path / BOARD_FILENAME
-    save_yaml(
-        output_path,
-        {
-            "format_version": 1,
-            "dictionary": metadata.dictionary,
-            "units": "mm",
-            "coordinate_system": {
-                "origin": "center_of_marker_grid",
-                "x_axis": "right_in_reference_image",
-                "y_axis": "up_in_reference_image",
-                "z_axis": "above_board",
-            },
-            "board_size_mm": list(metadata.size_mm),
-            "grid_shape": [metadata.rows, metadata.columns],
-            "marker_size_mm": metadata.marker_size_mm,
-            "marker_spacing_mm": metadata.marker_spacing_mm,
-            "reference_image": reference_image_path.name,
-            "detected_marker_count": len(markers),
-            "missing_grid_cells": missing_cells,
-            "markers": markers,
-        },
-    )
-    return output_path
+        object_points: list[Any] = list(opencv_board.getObjPoints())
+        if len(object_points) != metadata.marker_count:
+            raise RuntimeError("OpenCV GridBoard produced an unexpected marker count")
+        marker_corners = {
+            int(marker_id): _center_opencv_corners(
+                np.asarray(corners, dtype=np.float32).reshape(
+                    MARKER_CORNER_COUNT,
+                    POINT_DIMENSIONS,
+                ),
+                metadata.size_mm,
+            )
+            for marker_id, corners in zip(marker_ids, object_points, strict=True)
+        }
+        return cls(
+            metadata=metadata,
+            opencv_board=opencv_board,
+            marker_corners=marker_corners,
+        )
+
+    @property
+    def dictionary(self) -> str:
+        """Return the predefined OpenCV dictionary name."""
+        return self.metadata.dictionary
+
+    @property
+    def size_mm(self) -> tuple[float, float]:
+        """Return the logical marker-grid dimensions."""
+        return self.metadata.size_mm
+
+    @property
+    def marker_ids(self) -> tuple[int, ...]:
+        """Return IDs in canonical row-major order."""
+        return tuple(self.marker_corners)
+
+    def match_detections(
+        self,
+        detected_corners: list[np.ndarray],
+        detected_ids: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, list[int]]:
+        """Match detected canonical marker corners to board-space corners."""
+        object_points: list[np.ndarray] = []
+        image_points: list[np.ndarray] = []
+        used_ids: list[int] = []
+
+        for marker_corners, marker_id_value in zip(
+            detected_corners,
+            detected_ids,
+            strict=True,
+        ):
+            marker_id = int(marker_id_value)
+            board_corners = self.marker_corners.get(marker_id)
+            if board_corners is None:
+                continue
+            object_points.append(board_corners)
+            image_points.append(marker_corners.astype(np.float32))
+            used_ids.append(marker_id)
+
+        if not object_points:
+            return (
+                np.empty((0, POINT_DIMENSIONS), dtype=np.float32),
+                np.empty((0, 2), dtype=np.float32),
+                [],
+            )
+
+        return np.concatenate(object_points), np.concatenate(image_points), used_ids
 
 
-def _marker_entry(
-    marker_id: np.int32,
-    image_corners: np.ndarray,
-    row: int,
-    column: int,
-    metadata: BoardMetadata,
-) -> dict[str, Any]:
-    """Build one marker record in OpenCV's canonical corner order."""
-    top_left_index = int(np.argmin(image_corners[:, 0] + image_corners[:, 1]))
-    rotation_cw_deg = ((4 - top_left_index) % 4) * 90
-
-    x0 = -metadata.width_mm / 2 + column * metadata.marker_pitch_mm
-    y0 = metadata.height_mm / 2 - row * metadata.marker_pitch_mm
-    size = metadata.marker_size_mm
-    geometric_corners = [
-        [x0, y0, 0.0],
-        [x0 + size, y0, 0.0],
-        [x0 + size, y0 - size, 0.0],
-        [x0, y0 - size, 0.0],
-    ]
-    canonical_corners = [
-        geometric_corners[(canonical_index - top_left_index) % 4] for canonical_index in range(4)
-    ]
-
-    return {
-        "id": int(marker_id),
-        "grid_cell": [int(row), int(column)],
-        "rotation_cw_deg": rotation_cw_deg,
-        "corners_mm": canonical_corners,
-    }
-
-
-def _cluster_axis(values: np.ndarray, group_count: int) -> np.ndarray:
-    """Cluster near-axis-aligned marker centers into ordered grid groups."""
-    if len(values) < group_count:
-        raise RuntimeError(f"Cannot infer {group_count} grid groups from {len(values)} detections")
-
-    centers = np.linspace(float(values.min()), float(values.max()), group_count)
-    labels: np.ndarray = np.zeros(len(values), dtype=np.int32)
-    for _ in range(100):
-        labels = np.argmin(np.abs(values[:, None] - centers[None, :]), axis=1)
-        new_centers = centers.copy()
-        for group_index in range(group_count):
-            group_values = values[labels == group_index]
-            if len(group_values):
-                new_centers[group_index] = float(group_values.mean())
-        if np.allclose(new_centers, centers):
-            centers = new_centers
-            break
-        centers = new_centers
-
-    if np.any(np.bincount(labels, minlength=group_count) == 0):
-        raise RuntimeError("Could not infer every grid row/column from the reference image")
-
-    order = np.argsort(centers)
-    remap = np.empty(group_count, dtype=np.int32)
-    remap[order] = np.arange(group_count, dtype=np.int32)
-    return np.asarray(remap[labels], dtype=np.int32)
+def _center_opencv_corners(
+    corners: np.ndarray,
+    size_mm: tuple[float, float],
+) -> np.ndarray:
+    """Map OpenCV's top-left, y-down GridBoard frame to centered x-right/y-up."""
+    width_mm, height_mm = size_mm
+    centered = corners.copy()
+    centered[:, 0] -= width_mm / 2.0
+    centered[:, 1] = height_mm / 2.0 - centered[:, 1]
+    return centered
 
 
 def _int_pair(data: Mapping[str, Any], key: str) -> tuple[int, int]:

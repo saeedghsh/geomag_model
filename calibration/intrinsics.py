@@ -1,4 +1,4 @@
-"""Load camera intrinsics and adapt them to compatible image resolutions."""
+"""Load camera intrinsics, ordered board geometry, and compatible image scaling."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,37 +6,49 @@ from typing import Any
 
 import numpy as np
 
+from calibration.board import OrderedArucoBoard
 from calibration.io import load_yaml
+
+CALIBRATION_FORMAT_VERSION = 2
+PAIR_SIZE = 2
 
 
 @dataclass(frozen=True)
 class CameraCalibration:
-    """Intrinsic camera calibration needed for pose estimation."""
+    """Intrinsic camera calibration and its immutable ordered board definition."""
 
     camera_name: str
     image_size_px: tuple[int, int]
     camera_matrix: np.ndarray
     distortion: np.ndarray
-    board_file: str | None
+    board: OrderedArucoBoard
 
     @classmethod
     def load(cls, path: Path) -> "CameraCalibration":
-        """Load intrinsic parameters from a camera calibration YAML file."""
+        """Load intrinsic parameters and inline board geometry from calibration YAML."""
         data = load_yaml(path)
+        if data.get("format_version") != CALIBRATION_FORMAT_VERSION:
+            raise ValueError(
+                f"Unsupported camera calibration schema in {path}. "
+                "Recalibrate with the ordered-board workflow."
+            )
+
+        board_data = data.get("board")
+        if not isinstance(board_data, dict):
+            raise ValueError(f"Calibration file has no inline board definition: {path}")
+
         image_size = _image_size(data)
         camera_matrix = np.asarray(data["camera_matrix"], dtype=np.float64)
         if camera_matrix.shape != (3, 3):
             raise ValueError(f"camera_matrix must be 3x3 in {path}")
 
         distortion = np.asarray(data["distortion_coefficients"], dtype=np.float64).reshape(-1, 1)
-        board_file_value = data.get("board_file")
-        board_file = str(board_file_value) if board_file_value is not None else None
         return cls(
             camera_name=str(data.get("camera_name", "camera")),
             image_size_px=image_size,
             camera_matrix=camera_matrix,
             distortion=distortion,
-            board_file=board_file,
+            board=OrderedArucoBoard.from_mapping(board_data),
         )
 
     def for_image_size(self, image_size_px: tuple[int, int]) -> "CameraCalibration":
@@ -63,14 +75,14 @@ class CameraCalibration:
             image_size_px=image_size_px,
             camera_matrix=camera_matrix,
             distortion=self.distortion.copy(),
-            board_file=self.board_file,
+            board=self.board,
         )
 
 
 def _image_size(data: dict[str, Any]) -> tuple[int, int]:
     """Read the image width and height from calibration metadata."""
     values = data.get("image_size_px")
-    if not isinstance(values, list) or len(values) != 2:
+    if not isinstance(values, list) or len(values) != PAIR_SIZE:
         raise ValueError("image_size_px must contain [width, height]")
     width, height = int(values[0]), int(values[1])
     if width <= 0 or height <= 0:

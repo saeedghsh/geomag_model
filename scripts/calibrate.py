@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calibrate a camera from images of a custom ArUco board."""
+"""Calibrate a camera from images of the canonical ordered ArUco board."""
 
 import argparse
 import sys
@@ -10,7 +10,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from calibration.camera import calibrate_camera  # noqa: E402
 
-DEFAULT_PATH = REPO_ROOT / "data/calibration/aruco_5x5__grid_9x9__50_mm"
+DEFAULT_PATH = REPO_ROOT / "data/calibration/aruco_5x5__grid_9x9__50_mm_ordered"
 
 
 def parse_args() -> argparse.Namespace:

@@ -1,4 +1,4 @@
-"""Camera calibration using a custom ArUco board."""
+"""Camera calibration using the canonical ordered ArUco board."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 
 from calibration.aruco import create_detector, detect_markers
-from calibration.board import BOARD_FILENAME
-from calibration.custom_board import CustomBoard
+from calibration.board import METADATA_FILENAME, OrderedArucoBoard
+from calibration.intrinsics import CALIBRATION_FORMAT_VERSION
 from calibration.io import list_images, save_yaml
 
 MIN_MARKERS_PER_VIEW = 4
@@ -47,8 +47,8 @@ class CalibrationDataset:
 
 
 def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
-    """Calibrate a camera from all usable images in a calibration directory."""
-    board = CustomBoard.load(base_path / BOARD_FILENAME)
+    """Calibrate a camera directly from ordered-board metadata and images."""
+    board = OrderedArucoBoard.load(base_path / METADATA_FILENAME)
     detector = create_detector(board.dictionary)
     dataset = _collect_views(base_path / "images", detector, board)
     rms_error, parameters = _estimate_parameters(dataset)
@@ -58,12 +58,11 @@ def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
     save_yaml(
         output_path,
         {
-            "format_version": 1,
+            "format_version": CALIBRATION_FORMAT_VERSION,
             "camera_name": camera_name,
             "camera_model": "opencv_pinhole",
             "image_size_px": [dataset.image_size[0], dataset.image_size[1]],
-            "board_file": BOARD_FILENAME,
-            "dictionary": board.dictionary,
+            "board": board.metadata.to_mapping(),
             "views_used": len(dataset.view_records),
             "rms_reprojection_error_px": rms_error,
             "camera_matrix": parameters.camera_matrix.tolist(),
@@ -78,7 +77,7 @@ def calibrate_camera(base_path: Path, camera_name: str) -> CalibrationSummary:
 def _collect_views(
     images_path: Path,
     detector: Any,
-    board: CustomBoard,
+    board: OrderedArucoBoard,
 ) -> CalibrationDataset:
     """Collect matched board/image points from usable calibration images."""
     object_points: list[np.ndarray] = []

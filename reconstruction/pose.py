@@ -1,12 +1,13 @@
-"""Estimate camera poses relative to a custom ArUco board."""
+"""Estimate camera poses relative to the canonical ordered ArUco board."""
 
 from dataclasses import dataclass
 from pathlib import Path
+
 import cv2
 import numpy as np
 
 from calibration.aruco import create_detector, detect_markers
-from calibration.custom_board import MARKER_CORNER_COUNT, CustomBoard
+from calibration.board import MARKER_CORNER_COUNT, OrderedArucoBoard
 from calibration.intrinsics import CameraCalibration
 from calibration.io import save_yaml
 from reconstruction.video import VideoInfo, inspect_video, sample_video
@@ -20,6 +21,7 @@ MIN_PNP_INLIER_CORNERS = 4
 POSES_FILENAME = "camera_poses.npy"
 METADATA_FILENAME = "camera_poses_metadata.yaml"
 VISUALIZATION_FILENAME = "camera_poses_visualization.mp4"
+POSE_METADATA_FORMAT_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -73,17 +75,16 @@ class PoseSequence:
     skipped_frames: tuple[SkippedPoseFrame, ...]
     video_info: VideoInfo
     calibration: CameraCalibration
-    board: CustomBoard
+    board: OrderedArucoBoard
     video_path: Path
     sample_fps: float
     calibration_path: Path
-    board_path: Path
 
 
 class BoardPoseEstimator:
     """Estimate the camera pose from observed board markers."""
 
-    def __init__(self, board: CustomBoard, calibration: CameraCalibration) -> None:
+    def __init__(self, board: OrderedArucoBoard, calibration: CameraCalibration) -> None:
         self._board = board
         self._calibration = calibration
         self._detector = create_detector(board.dictionary)
@@ -110,11 +111,13 @@ class BoardPoseEstimator:
 
         inlier_indices = np.asarray(inliers, dtype=np.int32).reshape(-1)
         image_corners_px = image_points.reshape(
-            len(marker_ids), MARKER_CORNER_COUNT, 2
+            len(marker_ids),
+            MARKER_CORNER_COUNT,
+            2,
         ).copy()
-        inlier_corner_mask = np.zeros(len(image_points), dtype=np.bool_)
-        inlier_corner_mask[inlier_indices] = True
-        inlier_corner_mask = inlier_corner_mask.reshape(len(marker_ids), MARKER_CORNER_COUNT)
+        inlier_corner_mask_flat = np.zeros(len(image_points), dtype=np.bool_)
+        inlier_corner_mask_flat[inlier_indices] = True
+        inlier_corner_mask = inlier_corner_mask_flat.reshape(len(marker_ids), MARKER_CORNER_COUNT)
         inlier_object_points = object_points[inlier_indices]
         inlier_image_points = image_points[inlier_indices]
         rvec, tvec = cv2.solvePnPRefineLM(
@@ -148,13 +151,11 @@ def estimate_video_poses(
     video_path: Path,
     sample_fps: float,
     calibration_path: Path,
-    board_path: Path | None,
 ) -> PoseSequence:
     """Sample a video and estimate a board-relative camera pose for each usable frame."""
     video_info = inspect_video(video_path)
     calibration = CameraCalibration.load(calibration_path).for_image_size(video_info.image_size_px)
-    resolved_board_path = resolve_board_path(calibration_path, calibration, board_path)
-    board = CustomBoard.load(resolved_board_path)
+    board = calibration.board
     estimator = BoardPoseEstimator(board, calibration)
 
     poses: list[PoseFrame] = []
@@ -192,7 +193,6 @@ def estimate_video_poses(
         video_path=video_path,
         sample_fps=sample_fps,
         calibration_path=calibration_path,
-        board_path=resolved_board_path,
     )
 
 
@@ -202,7 +202,8 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
     poses_path = output_dir / POSES_FILENAME
     metadata_path = output_dir / METADATA_FILENAME
     transforms = np.stack(
-        [pose.estimate.transform_board_from_camera for pose in sequence.poses], axis=0
+        [pose.estimate.transform_board_from_camera for pose in sequence.poses],
+        axis=0,
     )
     np.save(poses_path, transforms)
 
@@ -223,10 +224,10 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
     save_yaml(
         metadata_path,
         {
-            "format_version": 1,
+            "format_version": POSE_METADATA_FORMAT_VERSION,
             "video_file": str(sequence.video_path.resolve()),
             "camera_calibration_file": str(sequence.calibration_path.resolve()),
-            "custom_board_file": str(sequence.board_path.resolve()),
+            "board": sequence.board.metadata.to_mapping(),
             "sampling_fps": sequence.sample_fps,
             "source_fps": sequence.video_info.fps,
             "source_frame_count": sequence.video_info.frame_count,
@@ -253,19 +254,6 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
         },
     )
     return poses_path, metadata_path
-
-
-def resolve_board_path(
-    calibration_path: Path,
-    calibration: CameraCalibration,
-    board_path: Path | None,
-) -> Path:
-    """Resolve an explicit board path or the board referenced by calibration metadata."""
-    if board_path is not None:
-        return board_path
-    if calibration.board_file is None:
-        raise ValueError("No --board was given and the calibration file has no board_file field")
-    return calibration_path.parent / calibration.board_file
 
 
 def _transform_from_rvec_tvec(rvec: np.ndarray, tvec: np.ndarray) -> np.ndarray:

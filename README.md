@@ -1,21 +1,20 @@
 # geomag_model
 
-Tools for calibrating a camera from a physical ArUco board and inspecting the camera's
-board-relative motion through sampled video. The repository currently covers marker and board
-generation, intrinsic calibration, per-frame board pose estimation, diagnostics, and Open3D
-visualization. Dense reconstruction and geomagnetic model fitting are not yet implemented.
+Tools for calibrating a camera from the project's ordered ArUco board and inspecting the camera's
+board-relative motion through sampled video. The repository covers printable target generation,
+intrinsic calibration, per-frame board pose estimation, diagnostics, and Open3D visualization.
+Dense reconstruction and geomagnetic model fitting are not yet implemented.
 
 ## Current functionality
 
 - Generate PNG markers for OpenCV's predefined ArUco dictionaries.
 - Generate nine print-ready A4 PDFs for the canonical ordered 9 x 9 `DICT_5X5_100` board,
   including crop marks, orientation labels, scale references, and an assembly preview.
-- Infer the positions and rotations of markers on an arbitrary physical board from a frontal
-  reference photograph and save them as `custom_aruco_board.yaml`.
-- Calibrate an OpenCV pinhole camera from multiple photographs of that custom board, with
-  per-view reprojection diagnostics.
-- Sample a video at a requested rate and estimate each usable frame's board-relative camera
-  pose with PnP RANSAC and nonlinear refinement.
+- Construct the calibration board analytically from its four canonical metadata fields.
+- Calibrate an OpenCV pinhole camera from multiple board photographs, with per-view reprojection
+  diagnostics.
+- Sample a video at a requested rate and estimate each usable frame's board-relative camera pose
+  with PnP RANSAC and nonlinear refinement.
 - Save pose matrices and frame-level diagnostics, and render an MP4 showing the rectified board,
   camera frustum, trajectory, source frame, and pose status.
 - Open an interactive pose viewer with previous/current source frames and optional temporal
@@ -37,6 +36,40 @@ Update an existing environment after dependency changes with:
 make update-env
 ```
 
+## Ordered calibration board
+
+The calibration target is a standard OpenCV ArUco GridBoard:
+
+- dictionary: `DICT_5X5_100`
+- grid: 9 rows x 9 columns
+- marker IDs: `0..80` in row-major order (`id = row * 9 + column`)
+- marker size: 50 x 50 mm
+- marker separation: 10 mm
+- marker orientation: canonical ArUco orientation
+
+The logical marker-grid footprint is 530 x 530 mm:
+
+```text
+9 * 50 mm + 8 * 10 mm = 530 mm
+```
+
+This logical region is centered at the project board origin and is the only board area used by
+calibration, pose estimation, projection, and visualization. The paper mosaic or physical backing
+may extend to approximately 550 x 550 mm; that blank outer material is not part of the
+computer-vision geometry.
+
+`metadata.yaml` stores only the fundamental fields:
+
+```yaml
+dictionary: DICT_5X5_100
+grid_shape: [9, 9]
+marker_size_mm: 50.0
+marker_spacing_mm: 10.0
+```
+
+Board size, marker count, pitch, IDs, and centered object points are derived from those values. No
+reference photograph or `custom_aruco_board.yaml` is needed to define marker geometry.
+
 ## ArUco assets and printable board
 
 Generate PNGs for every predefined ArUco dictionary exposed by the installed OpenCV version:
@@ -45,8 +78,7 @@ Generate PNGs for every predefined ArUco dictionary exposed by the installed Ope
 python scripts/generate_aruco.py
 ```
 
-The PNGs are written below `assets/aruco/` and are ignored by Git. This script has no CLI
-options.
+The PNGs are written below `assets/aruco/` and are ignored by Git. This script has no CLI options.
 
 Generate the ordered board's nine A4 tile PDFs and assembly preview:
 
@@ -54,56 +86,59 @@ Generate the ordered board's nine A4 tile PDFs and assembly preview:
 python scripts/generate_aruco_a4_board_tiles.py
 ```
 
-The default output directory is `assets/aruco_board_a4/`; override it with `--output-dir`.
-Print tile PDFs at **100% / Actual Size**, with fit-to-page and shrink options disabled, and
-verify the printed 100 mm reference before trimming.
+The default output directory is `assets/aruco_board_a4/`; override it with `--output-dir`. Print
+tile PDFs at **100% / Actual Size**, with fit-to-page and shrink options disabled, and verify the
+printed 100 mm reference before trimming.
 
-The printing layout and calibration geometry are separate concerns. The 9 x 9 marker grid spans
-530 x 530 mm (`9 * 50 + 8 * 10` on each axis). The trimmed paper mosaic and physical backing may
-extend beyond that footprint; their blank outer material is not part of the computer-vision board.
+The PDF generator's page margins, 180 mm crop regions, tile offsets, and 550 mm physical backing
+description are print-layout details. They do not change the 530 mm logical calibration geometry.
 
 ## Board and calibration data
 
-A calibration directory currently has this layout:
+The ordered board calibration directory has this layout:
 
 ```text
-data/calibration/<board>/
+data/calibration/aruco_5x5__grid_9x9__50_mm_ordered/
 ├── metadata.yaml
 ├── images/
-├── custom_aruco_board.yaml
 ├── calibration_<camera>.yaml
 └── videos/
 ```
 
-- `metadata.yaml` stores only the dictionary, grid shape, marker size, and marker spacing.
-  The logical board size is derived from those fundamental values.
-- `images/` contains calibration photographs. The first image in filename order is also used as
-  the frontal reference when building the custom board definition.
-- `custom_aruco_board.yaml` records detected IDs and each marker's canonical corner ordering in a
-  centered marker-grid coordinate frame. Its generated `board_size_mm` is the derived logical grid
-  size, and it may record missing cells when the reference image does not contain every marker.
-- `calibration_<camera>.yaml` stores intrinsics, distortion, the referenced board filename,
-  calibration summary values, per-view extrinsics, and reprojection errors.
+- `metadata.yaml` contains the four canonical board fields shown above.
+- `images/` contains calibration photographs of the ordered board.
+- `calibration_<camera>.yaml` stores intrinsics, distortion, an inline copy of the canonical board
+  specification, calibration summary values, per-view extrinsics, and reprojection errors.
 - `videos/` is a convenient location for source videos. Captures and generated video products are
   ignored by Git.
 
+Embedding the board specification in each calibration makes it self-contained and prevents later
+metadata edits from reinterpreting an existing calibration. The current calibration schema is
+format version 2; older custom-board calibrations must be regenerated.
+
 ## Calibration workflow
 
-The current calibration path first discovers the custom board geometry from a reference image,
-then calibrates against that generated definition. For the existing arbitrary board dataset:
+Place at least five calibration photographs in:
 
-```bash
-python scripts/generate_aruco_custom_calibration_board.py \
-    --path data/calibration/aruco_5x5__grid_9x9__50_mm_random
-
-python scripts/calibrate.py pixel_9 \
-    --path data/calibration/aruco_5x5__grid_9x9__50_mm_random
+```text
+data/calibration/aruco_5x5__grid_9x9__50_mm_ordered/images/
 ```
 
-Calibration reads every supported image in `<path>/images/`, requires at least four known markers
-per usable image and at least five usable views, and rejects mixed image resolutions. It writes
-`calibration_<camera-name>.yaml` in the same directory and prints the number of views, overall RMS
-reprojection error, and output path.
+Then calibrate:
+
+```bash
+python scripts/calibrate.py pixel_9 \
+    --path data/calibration/aruco_5x5__grid_9x9__50_mm_ordered
+```
+
+The `--path` option defaults to that ordered-board directory. Calibration reads `metadata.yaml`
+directly, constructs the ordered board, and processes every supported image in `images/`. It
+requires at least four known markers per usable image and at least five usable views, and rejects
+mixed image resolutions.
+
+The command writes `calibration_<camera-name>.yaml` in the calibration directory and prints the
+number of views, overall RMS reprojection error, and output path. There is no board-discovery or
+custom-board generation step.
 
 ## Camera pose estimation
 
@@ -113,19 +148,20 @@ Estimate poses from a video with:
 python scripts/estimate_camera_poses.py path/to/video.mp4 \
     --fps 5 \
     --calibration \
-    data/calibration/aruco_5x5__grid_9x9__50_mm_random/calibration_pixel_9.yaml
+    data/calibration/aruco_5x5__grid_9x9__50_mm_ordered/calibration_pixel_9.yaml
 ```
 
-`--fps` is the source-video sampling rate and cannot exceed the source FPS. The board defaults to
-the calibration file's `board_file`; `--board path/to/custom_aruco_board.yaml` overrides it.
-`--output-dir` overrides the default `<video-stem>_poses` directory next to the video.
+`--fps` is the source-video sampling rate and cannot exceed the source FPS. Pose estimation gets
+the exact ordered-board geometry from the calibration YAML; there is no separate board argument or
+sidecar file. `--output-dir` overrides the default `<video-stem>_poses` directory next to the
+video.
 
 Every run writes:
 
 - `camera_poses.npy`: one 4 x 4 transform per successful sampled frame.
-- `camera_poses_metadata.yaml`: source-frame mapping, sampling/video information, input paths,
-  transform convention, skipped frames, marker/corner counts, inlier statistics, and reprojection
-  RMSE.
+- `camera_poses_metadata.yaml`: source-frame mapping, sampling/video information, calibration path,
+  inline board specification, transform convention, skipped frames, marker/corner counts, inlier
+  statistics, and reprojection RMSE.
 - `camera_poses_visualization.mp4`: a fixed Open3D overview with the camera trajectory, current
   rectified board image, source-video inset, and diagnostic status.
 
@@ -134,7 +170,8 @@ Add `--interactive` to open the interactive viewer after those files are saved:
 ```bash
 python scripts/estimate_camera_poses.py path/to/video.mp4 \
     --fps 5 \
-    --calibration path/to/calibration_pixel_9.yaml \
+    --calibration \
+    data/calibration/aruco_5x5__grid_9x9__50_mm_ordered/calibration_pixel_9.yaml \
     --interactive
 ```
 
@@ -142,11 +179,13 @@ The visualization renderer needs a working Open3D graphics context.
 
 ## Pose and board coordinate convention
 
-The custom board frame is centered on the logical marker grid, with `x` pointing right in the board
-reference image, `y` pointing up, `z` pointing above the board, and the board plane at `z = 0`.
-For the 9 x 9 board, the marker-grid bounds are -265 to +265 mm on both axes. Blank material
-outside that 530 x 530 mm footprint is ignored. Object coordinates and saved translations are in
-millimeters.
+The logical 530 x 530 mm marker grid is centered at the board origin, with bounds from -265 to
++265 mm on both axes. The board plane is `z = 0`; `x` points right, `y` points up, and `z` points
+above the board. Object coordinates and saved translations are in millimeters.
+
+OpenCV GridBoard points use a top-left origin with `y` increasing down. The reusable ordered-board
+module applies one deterministic transform into the centered project frame before calibration or
+pose estimation uses the points.
 
 Each saved pose is `T_board_camera`:
 
@@ -166,8 +205,6 @@ frame pair appears at the top right. The **Show corner matches** checkbox draws 
 corners between consecutive valid poses; green marks are current-frame PnP inliers and red marks
 are rejected corners.
 
-Controls:
-
 | Input | Action |
 | --- | --- |
 | Left arrow or `J` | Previous valid pose |
@@ -181,7 +218,7 @@ The viewer also prints the selected pose status to the terminal.
 
 ## Pose diagnostics
 
-- **markers**: detected marker IDs that exist in the board definition.
+- **markers**: detected IDs matched to the ordered board.
 - **corners**: candidate marker corners submitted to PnP.
 - **inliers**: corners retained by PnP RANSAC.
 - **ratio**: inlier corners divided by candidate corners.
@@ -190,10 +227,10 @@ The viewer also prints the selected pose status to the terminal.
 ## Repository layout
 
 ```text
-calibration/       ArUco detection, custom-board discovery, calibration, and calibration I/O
+calibration/       ordered-board geometry, ArUco detection, calibration, and calibration I/O
 reconstruction/    video sampling, pose estimation, board projection, and visualization
 scripts/           thin command-line entry points
-tests/             focused geometry and printable-board tests
+tests/             focused board, calibration/pose pipeline, and printable-board tests
 assets/            generated marker and printable-board assets
 data/calibration/  local board metadata, images, calibrations, videos, and pose products
 environment/       Conda environment definition
@@ -208,6 +245,7 @@ uvx ruff check .
 uvx ruff format --check .
 mypy .
 python -m unittest discover -s tests -v
+python -m compileall -q calibration reconstruction scripts tests
 ```
 
 ## License
