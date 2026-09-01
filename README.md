@@ -58,6 +58,10 @@ The default output directory is `assets/aruco_board_a4/`; override it with `--ou
 Print tile PDFs at **100% / Actual Size**, with fit-to-page and shrink options disabled, and
 verify the printed 100 mm reference before trimming.
 
+The printing layout and calibration geometry are separate concerns. The 9 x 9 marker grid spans
+530 x 530 mm (`9 * 50 + 8 * 10` on each axis). The trimmed paper mosaic and physical backing may
+extend beyond that footprint; their blank outer material is not part of the computer-vision board.
+
 ## Board and calibration data
 
 A calibration directory currently has this layout:
@@ -71,13 +75,13 @@ data/calibration/<board>/
 └── videos/
 ```
 
-- `metadata.yaml` describes the dictionary, grid shape, marker size and spacing, physical board
-  size, and outer margin.
+- `metadata.yaml` stores only the dictionary, grid shape, marker size, and marker spacing.
+  The logical board size is derived from those fundamental values.
 - `images/` contains calibration photographs. The first image in filename order is also used as
   the frontal reference when building the custom board definition.
 - `custom_aruco_board.yaml` records detected IDs and each marker's canonical corner ordering in a
-  centered board coordinate frame. It may record missing grid cells when the reference image does
-  not contain every marker.
+  centered marker-grid coordinate frame. Its generated `board_size_mm` is the derived logical grid
+  size, and it may record missing cells when the reference image does not contain every marker.
 - `calibration_<camera>.yaml` stores intrinsics, distortion, the referenced board filename,
   calibration summary values, per-view extrinsics, and reprojection errors.
 - `videos/` is a convenient location for source videos. Captures and generated video products are
@@ -138,9 +142,11 @@ The visualization renderer needs a working Open3D graphics context.
 
 ## Pose and board coordinate convention
 
-The custom board frame is centered on the physical board, with `x` pointing right in the board
+The custom board frame is centered on the logical marker grid, with `x` pointing right in the board
 reference image, `y` pointing up, `z` pointing above the board, and the board plane at `z = 0`.
-Object coordinates and saved translations are in millimeters.
+For the 9 x 9 board, the marker-grid bounds are -265 to +265 mm on both axes. Blank material
+outside that 530 x 530 mm footprint is ignored. Object coordinates and saved translations are in
+millimeters.
 
 Each saved pose is `T_board_camera`:
 

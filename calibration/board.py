@@ -13,62 +13,64 @@ from calibration.io import list_images, load_yaml, save_yaml
 
 METADATA_FILENAME = "metadata.yaml"
 BOARD_FILENAME = "custom_aruco_board.yaml"
+PAIR_SIZE = 2
 
 
 @dataclass(frozen=True)
 class BoardMetadata:
-    """Physical description of the printed marker grid."""
+    """Fundamental dictionary and marker-grid parameters."""
 
     dictionary: str
     rows: int
     columns: int
     marker_size_mm: float
     marker_spacing_mm: float
-    board_width_mm: float
-    board_height_mm: float
-    margin_x_mm: float
-    margin_y_mm: float
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "BoardMetadata":
-        """Parse and validate board metadata."""
+        """Parse and validate canonical board metadata."""
         rows, columns = _int_pair(data, "grid_shape")
-        board_width_mm, board_height_mm = _float_pair(data, "board_size_mm")
-        margin_x_mm, margin_y_mm = _float_pair(data, "margin_mm")
         metadata = cls(
             dictionary=str(data["dictionary"]),
             rows=rows,
             columns=columns,
             marker_size_mm=float(data["marker_size_mm"]),
             marker_spacing_mm=float(data["marker_spacing_mm"]),
-            board_width_mm=board_width_mm,
-            board_height_mm=board_height_mm,
-            margin_x_mm=margin_x_mm,
-            margin_y_mm=margin_y_mm,
         )
         metadata.validate()
         return metadata
 
+    @property
+    def marker_count(self) -> int:
+        """Return the number of cells in the complete marker grid."""
+        return self.rows * self.columns
+
+    @property
+    def marker_pitch_mm(self) -> float:
+        """Return the distance between adjacent marker origins."""
+        return self.marker_size_mm + self.marker_spacing_mm
+
+    @property
+    def width_mm(self) -> float:
+        """Return the logical marker-grid width without blank backing margin."""
+        return self.columns * self.marker_size_mm + (self.columns - 1) * self.marker_spacing_mm
+
+    @property
+    def height_mm(self) -> float:
+        """Return the logical marker-grid height without blank backing margin."""
+        return self.rows * self.marker_size_mm + (self.rows - 1) * self.marker_spacing_mm
+
+    @property
+    def size_mm(self) -> tuple[float, float]:
+        """Return the derived logical marker-grid width and height."""
+        return self.width_mm, self.height_mm
+
     def validate(self) -> None:
-        """Validate physical dimensions and grid geometry."""
+        """Validate fundamental marker-grid parameters."""
         if self.rows <= 0 or self.columns <= 0:
             raise ValueError("grid_shape values must be positive")
         if self.marker_size_mm <= 0 or self.marker_spacing_mm < 0:
             raise ValueError("Marker size must be positive and spacing non-negative")
-
-        grid_width = (
-            self.columns * self.marker_size_mm
-            + (self.columns - 1) * self.marker_spacing_mm
-        )
-        grid_height = self.rows * self.marker_size_mm + (self.rows - 1) * self.marker_spacing_mm
-        expected_width = grid_width + 2 * self.margin_x_mm
-        expected_height = grid_height + 2 * self.margin_y_mm
-        if not np.isclose(expected_width, self.board_width_mm) or not np.isclose(
-            expected_height, self.board_height_mm
-        ):
-            raise ValueError(
-                "board_size_mm is inconsistent with grid, marker, spacing, and margin values"
-            )
 
 
 def build_custom_board(base_path: Path) -> Path:
@@ -115,16 +117,15 @@ def build_custom_board(base_path: Path) -> Path:
             "dictionary": metadata.dictionary,
             "units": "mm",
             "coordinate_system": {
-                "origin": "center_of_board",
+                "origin": "center_of_marker_grid",
                 "x_axis": "right_in_reference_image",
                 "y_axis": "up_in_reference_image",
                 "z_axis": "above_board",
             },
-            "board_size_mm": [metadata.board_width_mm, metadata.board_height_mm],
+            "board_size_mm": list(metadata.size_mm),
             "grid_shape": [metadata.rows, metadata.columns],
             "marker_size_mm": metadata.marker_size_mm,
             "marker_spacing_mm": metadata.marker_spacing_mm,
-            "margin_mm": [metadata.margin_x_mm, metadata.margin_y_mm],
             "reference_image": reference_image_path.name,
             "detected_marker_count": len(markers),
             "missing_grid_cells": missing_cells,
@@ -145,9 +146,8 @@ def _marker_entry(
     top_left_index = int(np.argmin(image_corners[:, 0] + image_corners[:, 1]))
     rotation_cw_deg = ((4 - top_left_index) % 4) * 90
 
-    pitch = metadata.marker_size_mm + metadata.marker_spacing_mm
-    x0 = -metadata.board_width_mm / 2 + metadata.margin_x_mm + column * pitch
-    y0 = metadata.board_height_mm / 2 - metadata.margin_y_mm - row * pitch
+    x0 = -metadata.width_mm / 2 + column * metadata.marker_pitch_mm
+    y0 = metadata.height_mm / 2 - row * metadata.marker_pitch_mm
     size = metadata.marker_size_mm
     geometric_corners = [
         [x0, y0, 0.0],
@@ -156,8 +156,7 @@ def _marker_entry(
         [x0, y0 - size, 0.0],
     ]
     canonical_corners = [
-        geometric_corners[(canonical_index - top_left_index) % 4]
-        for canonical_index in range(4)
+        geometric_corners[(canonical_index - top_left_index) % 4] for canonical_index in range(4)
     ]
 
     return {
@@ -174,7 +173,7 @@ def _cluster_axis(values: np.ndarray, group_count: int) -> np.ndarray:
         raise RuntimeError(f"Cannot infer {group_count} grid groups from {len(values)} detections")
 
     centers = np.linspace(float(values.min()), float(values.max()), group_count)
-    labels = np.zeros(len(values), dtype=np.int32)
+    labels: np.ndarray = np.zeros(len(values), dtype=np.int32)
     for _ in range(100):
         labels = np.argmin(np.abs(values[:, None] - centers[None, :]), axis=1)
         new_centers = centers.copy()
@@ -193,18 +192,11 @@ def _cluster_axis(values: np.ndarray, group_count: int) -> np.ndarray:
     order = np.argsort(centers)
     remap = np.empty(group_count, dtype=np.int32)
     remap[order] = np.arange(group_count, dtype=np.int32)
-    return remap[labels]
+    return np.asarray(remap[labels], dtype=np.int32)
 
 
 def _int_pair(data: Mapping[str, Any], key: str) -> tuple[int, int]:
     values = data[key]
-    if not isinstance(values, list) or len(values) != 2:
+    if not isinstance(values, list) or len(values) != PAIR_SIZE:
         raise ValueError(f"{key} must contain exactly two values")
     return int(values[0]), int(values[1])
-
-
-def _float_pair(data: Mapping[str, Any], key: str) -> tuple[float, float]:
-    values = data[key]
-    if not isinstance(values, list) or len(values) != 2:
-        raise ValueError(f"{key} must contain exactly two values")
-    return float(values[0]), float(values[1])
