@@ -254,6 +254,7 @@ scripts/           thin command-line entry points
 tests/             focused board, calibration/pose pipeline, and printable-board tests
 assets/            generated marker and printable-board assets
 data/calibration/  local board metadata, images, calibrations, videos, and pose products
+data/ground_truth/ hand-labelled ball centres and reference structures (made by an agent, not reviewed)
 environment/       Conda environment definition
 ```
 

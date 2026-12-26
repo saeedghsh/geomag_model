@@ -121,9 +121,22 @@ Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 s
 ## 5. Extension plan
 Start after step 2. Each stage must pass before the next begins.
 
-**Step 5. Ground truth**
+**Step 5. Ground truth** (done, not reviewed by the owner)
 - Hand-label ball centres in about 30 frames across the three structures, and count the balls and rods in each.
 - At about 2 px per mm, expect balls about 25 px wide and rods about 15 px wide and up to 115 px long.
+- Result: 30 labelled frames with 1245 visible and 966 partly hidden balls, all placed by eye before any detector existed. 10 frames with 430 visible balls are held out for the final evaluation. See `data/ground_truth/README.md` for the rules.
+
+| Structure | Balls | Rods | Shape |
+|---|---|---|---|
+| `001` | 93 | 297 | Tower of nine triangular layers with three feet and three arms |
+| `002` | 93 | 284 | Octahedron of square layers (1, 4, 9, 16, 25, 16, 9, 4) on a base of 9 |
+| `003` | 72 | 246 | Six triangular layers (3, 9, 24, 24, 9, 3) |
+
+- An agent made the labels and counts. **The owner still has to confirm the counts and check a few frames.**
+- The counts come from triangulating the labels and then viewing every uncertain ball position and every pair of balls about 70 mm apart.
+- A second agent checked one held-out frame per structure and found its labels accurate. This does not replace the owner's check.
+- All balls and rods of the reference structures are symmetric: 3-fold for `001` and `003`, 4-fold for `002`. A mistake repeated on every side would not show this way.
+- The reference rods average 70.6-70.8 mm between ball centres instead of 69.9 mm, about 1% too long. See the scale note in section 6.
 
 **Step 6. Detect balls in 2D**
 - Try a classical detector first (circle or blob search, with the expected size computed from the pose and the 12.7 mm diameter).
@@ -149,6 +162,7 @@ Start after step 2. Each stage must pass before the next begins.
 - **Fixed camera model.** The videos were recorded on a Pixel 9 with default settings, so autofocus and stabilisation may have changed the camera geometry within or between videos. For now, assume one fixed calibration fits them all.
 - **Future improvement:** record with focus and exposure locked and stabilisation off, and calibrate in the same mode. Consider this first if step 9 shows errors that vary between videos or over time.
 - **Marker size:** 50 mm is the design value, not a confirmed measurement of the print (see B3).
+- **Scale:** joined balls come out about 1% too far apart (step 5). The cause is not known. A print smaller than designed would stretch every direction equally, so compare the horizontal and vertical scale in step 9 before blaming the print. Calibration cannot reveal a small print. To check it, measure the full width of the marker grid, 530 mm by design.
 
 ## 7. Notes for the implementing agent
 - Checks: `python -m unittest discover -s tests -v`, `mypy .`, `ruff check .`, `ruff format --check .`. All must be clean.
