@@ -4,6 +4,7 @@
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "assets" / "aruco"
 MARKER_SIZE_PX = 512
@@ -23,23 +24,12 @@ def predefined_dictionaries() -> list[tuple[str, int]]:
     return sorted(dictionaries)
 
 
-def generate_marker(dictionary, marker_id: int):
-    if hasattr(cv2.aruco, "generateImageMarker"):
-        return cv2.aruco.generateImageMarker(
-            dictionary,
-            marker_id,
-            MARKER_SIZE_PX,
-            borderBits=BORDER_BITS,
-        )
-
-    # Compatibility with older OpenCV releases.
-    image = None
-    return cv2.aruco.drawMarker(
+def generate_marker(dictionary: cv2.aruco.Dictionary, marker_id: int) -> np.ndarray:
+    return cv2.aruco.generateImageMarker(
         dictionary,
         marker_id,
         MARKER_SIZE_PX,
-        image,
-        BORDER_BITS,
+        borderBits=BORDER_BITS,
     )
 
 

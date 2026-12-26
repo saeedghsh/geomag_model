@@ -1,5 +1,6 @@
 """Open3D visualization for board-relative camera pose sequences."""
 
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -21,7 +22,31 @@ BOARD_POINT_SIZE_PX = 2.0
 VIDEO_PAIR_GAP_PX = 8
 MATCH_LINE_THICKNESS_PX = 1
 MATCH_POINT_RADIUS_PX = 2
+MIN_TRAJECTORY_POINTS = 2
 
+
+@dataclass(frozen=True)
+class _PosedImage:
+    """A source image and the pose estimated from it."""
+
+    image: np.ndarray
+    pose: PoseFrame
+
+
+@dataclass(frozen=True)
+class _Letterbox:
+    """Scale and offset that place a source frame inside a larger image."""
+
+    scale: float
+    left_px: int
+    top_px: int
+
+    def place(self, point: np.ndarray) -> tuple[int, int]:
+        """Map a source-frame point to integer pixel coordinates in the larger image."""
+        return (
+            round(float(point[0]) * self.scale) + self.left_px,
+            round(float(point[1]) * self.scale) + self.top_px,
+        )
 
 
 class _PoseScene:
@@ -123,7 +148,7 @@ class _PoseScene:
             )
             self._trajectory_geometry = None
 
-        if len(camera_centers) < 2:
+        if len(camera_centers) < MIN_TRAJECTORY_POINTS:
             return
 
         self._trajectory_geometry = _trajectory(camera_centers)
@@ -155,7 +180,7 @@ class PoseVideoRenderer:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         writer = cv2.VideoWriter(
             str(output_path),
-            cv2.VideoWriter_fourcc(*"mp4v"),
+            cv2.VideoWriter.fourcc(*"mp4v"),
             fps,
             (RENDER_WIDTH, RENDER_HEIGHT),
         )
@@ -223,9 +248,9 @@ class PoseInteractiveViewer:
         self._window.add_child(self._scene_widget)
 
         self._show_corner_matches = True
-        self._previous_source_image: np.ndarray | None = None
-        self._current_source_image: np.ndarray | None = None
-        inset_side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+        self._previous: _PosedImage | None = None
+        self._current: _PosedImage | None = None
+        inset_side = round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION)
         initial_inset = np.full(
             (inset_side, 2 * inset_side + VIDEO_PAIR_GAP_PX, 3),
             245,
@@ -290,7 +315,7 @@ class PoseInteractiveViewer:
         content = self._window.content_rect
         self._scene_widget.frame = content
 
-        side = int(round(content.width * VIDEO_INSET_WIDTH_FRACTION))
+        side = round(content.width * VIDEO_INSET_WIDTH_FRACTION)
         side = max(1, min(side, content.height - 2 * VIDEO_INSET_MARGIN_PX))
         pair_width = 2 * side + VIDEO_PAIR_GAP_PX
         pair_left = content.x + content.width - VIDEO_INSET_MARGIN_PX - pair_width
@@ -326,20 +351,17 @@ class PoseInteractiveViewer:
         key = event.key
         if key in (gui.KeyName.LEFT, gui.KeyName.J):
             self._step_pose(-1)
-            return True
-        if key in (gui.KeyName.RIGHT, gui.KeyName.L):
+        elif key in (gui.KeyName.RIGHT, gui.KeyName.L):
             self._step_pose(1)
-            return True
-        if key == gui.KeyName.HOME:
+        elif key == gui.KeyName.HOME:
             self._show_pose(0)
-            return True
-        if key == gui.KeyName.END:
+        elif key == gui.KeyName.END:
             self._show_pose(len(self._sequence.poses) - 1)
-            return True
-        if key in (gui.KeyName.Q, gui.KeyName.ESCAPE):
+        elif key in (gui.KeyName.Q, gui.KeyName.ESCAPE):
             self._window.close()
-            return True
-        return False
+        else:
+            return False
+        return True
 
     def _step_pose(self, offset: int) -> None:
         pose_index = 0 if self._pose_index is None else self._pose_index
@@ -356,17 +378,13 @@ class PoseInteractiveViewer:
 
         self._pose_index = pose_index
         pose = self._sequence.poses[pose_index]
-        previous_pose = self._sequence.poses[pose_index - 1] if pose_index > 0 else None
-        previous_source_frame = (
-            self._frame_reader.read(previous_pose.frame_index)
-            if previous_pose is not None
-            else None
-        )
+        self._previous = None
+        if pose_index > 0:
+            previous_pose = self._sequence.poses[pose_index - 1]
+            previous_frame = self._frame_reader.read(previous_pose.frame_index)
+            self._previous = _PosedImage(previous_frame.image, previous_pose)
         source_frame = self._frame_reader.read(pose.frame_index)
-        self._previous_source_image = (
-            previous_source_frame.image if previous_source_frame is not None else None
-        )
-        self._current_source_image = source_frame.image
+        self._current = _PosedImage(source_frame.image, pose)
         transform = pose.estimate.transform_board_from_camera
         self._update_board(source_frame, transform)
         self._update_camera(transform)
@@ -423,7 +441,7 @@ class PoseInteractiveViewer:
             pose.estimate.transform_board_from_camera[:3, 3].copy()
             for pose in self._sequence.poses[: pose_index + 1]
         ]
-        if len(camera_centers) < 2:
+        if len(camera_centers) < MIN_TRAJECTORY_POINTS:
             return
 
         trajectory = _trajectory(camera_centers)
@@ -436,19 +454,13 @@ class PoseInteractiveViewer:
         self._window.post_redraw()
 
     def _update_video_overlay(self) -> None:
-        if self._pose_index is None or self._current_source_image is None:
+        if self._current is None:
             return
 
-        current_pose = self._sequence.poses[self._pose_index]
-        previous_pose = (
-            self._sequence.poses[self._pose_index - 1] if self._pose_index > 0 else None
-        )
-        side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+        side = round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION)
         inset = _make_video_pair(
-            self._previous_source_image,
-            self._current_source_image,
-            previous_pose,
-            current_pose,
+            self._previous,
+            self._current,
             side,
             self._show_corner_matches,
         )
@@ -487,9 +499,7 @@ def _board_image_geometry(
     point_cloud = o3d.geometry.PointCloud(
         o3d.utility.Vector3dVector(np.asarray(points, dtype=np.float64))
     )
-    point_cloud.colors = o3d.utility.Vector3dVector(
-        np.asarray(colors, dtype=np.float64)
-    )
+    point_cloud.colors = o3d.utility.Vector3dVector(np.asarray(colors, dtype=np.float64))
     return point_cloud
 
 
@@ -571,7 +581,7 @@ def _trajectory(camera_centers: list[np.ndarray]) -> o3d.geometry.LineSet:
 
 def _transform_points(points: np.ndarray, transform: np.ndarray) -> np.ndarray:
     homogeneous = np.column_stack([points, np.ones(len(points), dtype=np.float64)])
-    return (transform @ homogeneous.T).T[:, :3]
+    return np.asarray((transform @ homogeneous.T).T[:, :3])
 
 
 def _set_overview_camera(visualizer: o3d.visualization.Visualizer, radius: float) -> None:
@@ -634,7 +644,7 @@ def _scene_radius(sequence: PoseSequence) -> float:
 
 def _draw_video_inset(image: np.ndarray, source_frame: np.ndarray) -> None:
     """Overlay the current source-video frame in a square at the top right."""
-    side = int(round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION))
+    side = round(RENDER_WIDTH * VIDEO_INSET_WIDTH_FRACTION)
     inset = _make_video_inset(source_frame, side)
     top = VIDEO_INSET_MARGIN_PX
     left = RENDER_WIDTH - VIDEO_INSET_MARGIN_PX - side
@@ -646,8 +656,8 @@ def _make_video_inset(source_frame: np.ndarray, side: int) -> np.ndarray:
     inset = np.full((side, side, 3), 245, dtype=np.uint8)
     source_height, source_width = source_frame.shape[:2]
     scale = min(side / source_width, side / source_height)
-    resized_width = max(1, int(round(source_width * scale)))
-    resized_height = max(1, int(round(source_height * scale)))
+    resized_width = max(1, round(source_width * scale))
+    resized_height = max(1, round(source_height * scale))
     resized = cv2.resize(
         source_frame,
         (resized_width, resized_height),
@@ -668,19 +678,17 @@ def _make_video_inset(source_frame: np.ndarray, side: int) -> np.ndarray:
 
 
 def _make_video_pair(
-    previous_frame: np.ndarray | None,
-    current_frame: np.ndarray,
-    previous_pose: PoseFrame | None,
-    current_pose: PoseFrame,
+    previous: _PosedImage | None,
+    current: _PosedImage,
     side: int,
     draw_matches: bool,
 ) -> np.ndarray:
     """Place previous/current frames side by side and optionally draw corner matches."""
-    current_inset, current_scale, current_x, current_y = _letterbox_video_frame(
-        current_frame,
-        side,
-    )
-    if previous_frame is None:
+    current_left = side + VIDEO_PAIR_GAP_PX
+    pair = np.full((side, current_left + side, 3), 245, dtype=np.uint8)
+    current_inset, current_letterbox = _letterbox_video_frame(current.image, side)
+    pair[:, current_left:] = current_inset
+    if previous is None:
         previous_inset = np.full((side, side, 3), 245, dtype=np.uint8)
         cv2.putText(
             previous_inset,
@@ -692,31 +700,18 @@ def _make_video_pair(
             1,
             cv2.LINE_AA,
         )
-        previous_scale = 1.0
-        previous_x = 0
-        previous_y = 0
-    else:
-        previous_inset, previous_scale, previous_x, previous_y = _letterbox_video_frame(
-            previous_frame,
-            side,
-        )
+        pair[:, :side] = previous_inset
+        return pair
 
-    pair = np.full((side, 2 * side + VIDEO_PAIR_GAP_PX, 3), 245, dtype=np.uint8)
+    previous_inset, previous_letterbox = _letterbox_video_frame(previous.image, side)
     pair[:, :side] = previous_inset
-    current_left = side + VIDEO_PAIR_GAP_PX
-    pair[:, current_left : current_left + side] = current_inset
-
-    if draw_matches and previous_pose is not None and previous_frame is not None:
+    if draw_matches:
         _draw_temporal_corner_matches(
             pair,
-            previous_pose,
-            current_pose,
-            previous_scale,
-            previous_x,
-            previous_y,
-            current_scale,
-            current_left + current_x,
-            current_y,
+            previous.pose,
+            current.pose,
+            previous_letterbox,
+            replace(current_letterbox, left_px=current_left + current_letterbox.left_px),
         )
     return pair
 
@@ -724,13 +719,13 @@ def _make_video_pair(
 def _letterbox_video_frame(
     source_frame: np.ndarray,
     side: int,
-) -> tuple[np.ndarray, float, int, int]:
+) -> tuple[np.ndarray, _Letterbox]:
     """Letterbox a video frame and return the source-to-inset coordinate transform."""
     inset = np.full((side, side, 3), 245, dtype=np.uint8)
     source_height, source_width = source_frame.shape[:2]
     scale = min(side / source_width, side / source_height)
-    resized_width = max(1, int(round(source_width * scale)))
-    resized_height = max(1, int(round(source_height * scale)))
+    resized_width = max(1, round(source_width * scale))
+    resized_height = max(1, round(source_height * scale))
     resized = cv2.resize(
         source_frame,
         (resized_width, resized_height),
@@ -746,19 +741,15 @@ def _letterbox_video_frame(
         (40, 40, 40),
         VIDEO_INSET_BORDER_PX,
     )
-    return inset, scale, inset_x, inset_y
+    return inset, _Letterbox(scale=scale, left_px=inset_x, top_px=inset_y)
 
 
 def _draw_temporal_corner_matches(
     image: np.ndarray,
     previous_pose: PoseFrame,
     current_pose: PoseFrame,
-    previous_scale: float,
-    previous_x: int,
-    previous_y: int,
-    current_scale: float,
-    current_x: int,
-    current_y: int,
+    previous_letterbox: _Letterbox,
+    current_letterbox: _Letterbox,
 ) -> None:
     """Draw common ArUco marker corners between consecutive valid pose frames."""
     previous_corners_by_id = {
@@ -786,18 +777,8 @@ def _draw_temporal_corner_matches(
             current_inliers,
             strict=True,
         ):
-            previous_point = _scaled_image_point(
-                previous_corner,
-                previous_scale,
-                previous_x,
-                previous_y,
-            )
-            current_point = _scaled_image_point(
-                current_corner,
-                current_scale,
-                current_x,
-                current_y,
-            )
+            previous_point = previous_letterbox.place(previous_corner)
+            current_point = current_letterbox.place(current_corner)
             color = (40, 170, 40) if bool(is_inlier) else (40, 40, 220)
             cv2.line(
                 image,
@@ -809,18 +790,6 @@ def _draw_temporal_corner_matches(
             )
             cv2.circle(image, previous_point, MATCH_POINT_RADIUS_PX, color, -1, cv2.LINE_AA)
             cv2.circle(image, current_point, MATCH_POINT_RADIUS_PX, color, -1, cv2.LINE_AA)
-
-
-def _scaled_image_point(
-    point: np.ndarray,
-    scale: float,
-    offset_x: int,
-    offset_y: int,
-) -> tuple[int, int]:
-    return (
-        int(round(float(point[0]) * scale)) + offset_x,
-        int(round(float(point[1]) * scale)) + offset_y,
-    )
 
 
 def _open3d_image(image_bgr: np.ndarray) -> o3d.geometry.Image:

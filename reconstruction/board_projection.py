@@ -6,6 +6,8 @@ import numpy as np
 from calibration.intrinsics import CameraCalibration
 
 DEFAULT_MAX_IMAGE_SIDE_PX = 256
+BGR_IMAGE_DIMENSIONS = 3
+BGR_CHANNEL_COUNT = 3
 
 
 class BoardImageProjector:
@@ -80,8 +82,8 @@ def _rectified_image_size(
         raise ValueError("Board dimensions must be positive")
 
     scale = max_image_side_px / max(width_mm, height_mm)
-    width_px = max(2, int(round(width_mm * scale)))
-    height_px = max(2, int(round(height_mm * scale)))
+    width_px = max(2, round(width_mm * scale))
+    height_px = max(2, round(height_mm * scale))
     return width_px, height_px
 
 
@@ -133,7 +135,7 @@ def _project_board_corners(
 
 def _validate_source_image(image: np.ndarray, image_size_px: tuple[int, int]) -> None:
     expected_width, expected_height = image_size_px
-    if image.ndim != 3 or image.shape[2] != 3:
+    if image.ndim != BGR_IMAGE_DIMENSIONS or image.shape[2] != BGR_CHANNEL_COUNT:
         raise ValueError(f"Expected a BGR image, got shape {image.shape}")
     if image.shape[1] != expected_width or image.shape[0] != expected_height:
         raise ValueError(

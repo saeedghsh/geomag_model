@@ -81,9 +81,7 @@ def sample_video(path: Path, sample_fps: float, source_fps: float) -> Iterator[S
     if sample_fps <= 0:
         raise ValueError("Sampling FPS must be positive")
     if sample_fps > source_fps * FPS_TOLERANCE_FACTOR:
-        raise ValueError(
-            f"Sampling FPS ({sample_fps:g}) cannot exceed source FPS ({source_fps:g})"
-        )
+        raise ValueError(f"Sampling FPS ({sample_fps:g}) cannot exceed source FPS ({source_fps:g})")
 
     capture = _open_video(path)
     frame_index = 0
@@ -102,7 +100,7 @@ def sample_video(path: Path, sample_fps: float, source_fps: float) -> Iterator[S
                     image=image,
                 )
                 sample_number += 1
-                target_index = int(round(sample_number * source_fps / sample_fps))
+                target_index = round(sample_number * source_fps / sample_fps)
                 if target_index <= frame_index:
                     target_index = frame_index + 1
 
