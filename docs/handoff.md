@@ -4,7 +4,6 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 
 ## 1. Goal and context
 - Goal: reconstruct Geomag structures (magnetic rods joined by steel balls) in 3D from phone video. This is inferred from the videos and from `geomag.org`.
-- The README's "geomagnetic model fitting" looks like a wrong description of that goal.
 - A structure stands on a 9 x 9 ArUco board. The board seems to turn in front of a fixed camera, so the backdrop does not move with the structure and must not be used for matching.
 
 **Part dimensions (from the owner)**
@@ -49,7 +48,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 - Cause: the camera image itself. Bright paper bleeds into the black marker edges, as step 3 confirmed.
 - Tile misalignment is smaller, at most about 0.5 mm per A4 sheet.
 
-### B4. Housekeeping (low)
+### B4. Housekeeping (low, fixed in step 4 except for `geomag.org`)
 - 5 mypy errors, 22 ruff findings (13 are redundant `int()` casts) and 3 unformatted files.
 - Dependencies are unpinned, with no lock file.
 - `scripts/generate_aruco.py:37` is a fallback for old OpenCV versions and is not used with the installed one.
@@ -114,8 +113,10 @@ Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 s
 
 - Older pose folders have metadata version 2, which does not store the intrinsics. `_poses` and `_poses_step2` were computed with the calibration committed in step 0. `_poses_step3` holds the same poses as `_poses_v3`.
 
-**Step 4. Housekeeping (B4)**
+**Step 4. Housekeeping (B4)** (done)
 - Clear the lint, format and type errors, remove the unused OpenCV fallback, pin the environment and correct the README goal.
+- Result: all tests, mypy, ruff check and ruff format are clean. The restructured drawing helpers give pixel-identical output. Direct dependencies are pinned to the installed versions, and their own dependencies are not locked.
+- `geomag.org` still points to the deleted folder. It belongs to the owner.
 
 ## 5. Extension plan
 Start after step 2. Each stage must pass before the next begins.
@@ -150,5 +151,5 @@ Start after step 2. Each stage must pass before the next begins.
 - **Marker size:** 50 mm is the design value, not a confirmed measurement of the print (see B3).
 
 ## 7. Notes for the implementing agent
-- Checks: `python -m unittest discover -s tests -v`, `mypy .`, `uvx ruff check .`, `uvx ruff format --check .`
+- Checks: `python -m unittest discover -s tests -v`, `mypy .`, `ruff check .`, `ruff format --check .`. All must be clean.
 - Poses are `T_board_camera` in mm, with `z` pointing up from the board.
