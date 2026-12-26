@@ -351,6 +351,9 @@ python -m unittest discover -s tests -v
 python -m compileall -q calibration reconstruction scripts tests
 ```
 
+GitHub Actions runs the same checks on every pull request and on every push to `master`. See
+`.github/workflows/checks.yaml`.
+
 ## License
 
 Distributed under the GNU General Public License; see `LICENSE`.
