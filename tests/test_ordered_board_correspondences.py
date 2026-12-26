@@ -55,13 +55,13 @@ class OrderedBoardCorrespondenceTest(unittest.TestCase):
         self.assertEqual(dataset.view_records[0]["marker_ids"], [0, 1, 2, 3])
         np.testing.assert_allclose(dataset.object_points[0][:4], board.marker_corners[0])
 
-    def test_pose_metadata_embeds_ordered_board(self) -> None:
+    def test_pose_metadata_embeds_ordered_board_and_intrinsics(self) -> None:
         board = OrderedArucoBoard.from_mapping(CANONICAL_BOARD)
         calibration = CameraCalibration(
             camera_name="test camera",
             image_size_px=(640, 480),
-            camera_matrix=np.eye(3, dtype=np.float64),
-            distortion=np.zeros((5, 1), dtype=np.float64),
+            camera_matrix=np.asarray([[500.1, 0.0, 320.2], [0.0, 499.9, 240.3], [0.0, 0.0, 1.0]]),
+            distortion=np.asarray([[0.1], [-0.2], [0.001], [-0.002], [0.3]]),
             board=board,
         )
         estimate = PoseEstimate(
@@ -81,7 +81,6 @@ class OrderedBoardCorrespondenceTest(unittest.TestCase):
             board=board,
             video_path=Path("video.mp4"),
             sample_fps=5.0,
-            calibration_path=Path("calibration.yaml"),
         )
 
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -90,6 +89,10 @@ class OrderedBoardCorrespondenceTest(unittest.TestCase):
 
         self.assertEqual(metadata["format_version"], POSE_METADATA_FORMAT_VERSION)
         self.assertEqual(metadata["board"], CANONICAL_BOARD)
+        self.assertEqual(metadata["camera_name"], "test camera")
+        self.assertEqual(metadata["image_size_px"], [640, 480])
+        self.assertEqual(metadata["camera_matrix"], calibration.camera_matrix.tolist())
+        self.assertEqual(metadata["distortion_coefficients"], [0.1, -0.2, 0.001, -0.002, 0.3])
         self.assertNotIn("custom_board_file", metadata)
 
 

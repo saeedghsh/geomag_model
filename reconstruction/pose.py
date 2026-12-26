@@ -1,6 +1,7 @@
 """Estimate camera poses relative to the canonical ordered ArUco board."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import cv2
@@ -17,11 +18,23 @@ RANSAC_REPROJECTION_ERROR_PX = 3.0
 RANSAC_CONFIDENCE = 0.999
 RANSAC_ITERATIONS = 100
 MIN_PNP_INLIER_CORNERS = 4
+MAX_REPROJECTION_RMSE_PX = 3.0
+MIN_INLIER_RATIO = 0.4
 
 POSES_FILENAME = "camera_poses.npy"
 METADATA_FILENAME = "camera_poses_metadata.yaml"
 VISUALIZATION_FILENAME = "camera_poses_visualization.mp4"
-POSE_METADATA_FORMAT_VERSION = 2
+POSE_METADATA_FORMAT_VERSION = 3
+
+
+class SkipReason(StrEnum):
+    """Why a sampled frame has no reliable camera pose."""
+
+    TOO_FEW_MARKERS = "too_few_markers"
+    NO_CONSISTENT_POSE = "no_consistent_pose"
+    HIGH_REPROJECTION_ERROR = "high_reprojection_error"
+    LOW_INLIER_RATIO = "low_inlier_ratio"
+    CAMERA_BELOW_BOARD = "camera_below_board"
 
 
 @dataclass(frozen=True)
@@ -63,7 +76,7 @@ class SkippedPoseFrame:
 
     frame_index: int
     timestamp_s: float
-    reason: str
+    reason: SkipReason
 
 
 @dataclass(frozen=True)
@@ -78,7 +91,6 @@ class PoseSequence:
     board: OrderedArucoBoard
     video_path: Path
     sample_fps: float
-    calibration_path: Path
 
 
 class BoardPoseEstimator:
@@ -89,14 +101,16 @@ class BoardPoseEstimator:
         self._calibration = calibration
         self._detector = create_detector(board.dictionary)
 
-    def estimate(self, image: np.ndarray) -> PoseEstimate | None:
-        """Estimate T_board_camera for one image, or return None if insufficient."""
+    def estimate(self, image: np.ndarray) -> PoseEstimate | SkipReason:
+        """Estimate T_board_camera for one image, or say why it is unreliable."""
         corners, ids = detect_markers(image, self._detector)
         object_points, image_points, marker_ids = self._board.match_detections(corners, ids)
         if len(marker_ids) < MIN_MARKERS_PER_POSE:
-            return None
+            return SkipReason.TOO_FEW_MARKERS
 
-        success, rvec, tvec, inliers = cv2.solvePnPRansac(
+        # On this flat board, the pose returned by RANSAC can miss its own inliers by hundreds of
+        # pixels, so RANSAC only selects the inliers and the pose is solved again from them.
+        success, _, _, inliers = cv2.solvePnPRansac(
             object_points,
             image_points,
             self._calibration.camera_matrix,
@@ -104,10 +118,10 @@ class BoardPoseEstimator:
             iterationsCount=RANSAC_ITERATIONS,
             reprojectionError=RANSAC_REPROJECTION_ERROR_PX,
             confidence=RANSAC_CONFIDENCE,
-            flags=cv2.SOLVEPNP_ITERATIVE,
+            flags=cv2.SOLVEPNP_P3P,
         )
         if not success or inliers is None or len(inliers) < MIN_PNP_INLIER_CORNERS:
-            return None
+            return SkipReason.NO_CONSISTENT_POSE
 
         inlier_indices = np.asarray(inliers, dtype=np.int32).reshape(-1)
         image_corners_px = image_points.reshape(
@@ -120,6 +134,15 @@ class BoardPoseEstimator:
         inlier_corner_mask = inlier_corner_mask_flat.reshape(len(marker_ids), MARKER_CORNER_COUNT)
         inlier_object_points = object_points[inlier_indices]
         inlier_image_points = image_points[inlier_indices]
+        success, rvec, tvec = cv2.solvePnP(
+            inlier_object_points,
+            inlier_image_points,
+            self._calibration.camera_matrix,
+            self._calibration.distortion,
+            flags=cv2.SOLVEPNP_ITERATIVE,
+        )
+        if not success:
+            return SkipReason.NO_CONSISTENT_POSE
         rvec, tvec = cv2.solvePnPRefineLM(
             inlier_object_points,
             inlier_image_points,
@@ -137,7 +160,7 @@ class BoardPoseEstimator:
         )
         transform_camera_from_board = _transform_from_rvec_tvec(rvec, tvec)
         transform_board_from_camera = np.linalg.inv(transform_camera_from_board)
-        return PoseEstimate(
+        estimate = PoseEstimate(
             transform_board_from_camera=transform_board_from_camera,
             marker_ids=tuple(marker_ids),
             image_corners_px=image_corners_px,
@@ -145,6 +168,7 @@ class BoardPoseEstimator:
             inlier_corner_count=len(inlier_indices),
             reprojection_rmse_px=reprojection_rmse,
         )
+        return _rejection_reason(estimate) or estimate
 
 
 def estimate_video_poses(
@@ -164,12 +188,12 @@ def estimate_video_poses(
     for frame in sample_video(video_path, sample_fps, video_info.fps):
         sampled_frame_count += 1
         estimate = estimator.estimate(frame.image)
-        if estimate is None:
+        if isinstance(estimate, SkipReason):
             skipped_frames.append(
                 SkippedPoseFrame(
                     frame_index=frame.frame_index,
                     timestamp_s=frame.timestamp_s,
-                    reason="pose_estimation_failed_or_insufficient_markers",
+                    reason=estimate,
                 )
             )
             continue
@@ -192,7 +216,6 @@ def estimate_video_poses(
         board=board,
         video_path=video_path,
         sample_fps=sample_fps,
-        calibration_path=calibration_path,
     )
 
 
@@ -226,8 +249,10 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
         {
             "format_version": POSE_METADATA_FORMAT_VERSION,
             "video_file": str(sequence.video_path.resolve()),
-            "camera_calibration_file": str(sequence.calibration_path.resolve()),
             "board": sequence.board.metadata.to_mapping(),
+            "camera_name": sequence.calibration.camera_name,
+            "camera_matrix": sequence.calibration.camera_matrix.tolist(),
+            "distortion_coefficients": sequence.calibration.distortion.reshape(-1).tolist(),
             "sampling_fps": sequence.sample_fps,
             "source_fps": sequence.video_info.fps,
             "source_frame_count": sequence.video_info.frame_count,
@@ -247,13 +272,24 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
                 {
                     "source_frame_index": frame.frame_index,
                     "timestamp_s": frame.timestamp_s,
-                    "reason": frame.reason,
+                    "reason": frame.reason.value,
                 }
                 for frame in sequence.skipped_frames
             ],
         },
     )
     return poses_path, metadata_path
+
+
+def _rejection_reason(estimate: PoseEstimate) -> SkipReason | None:
+    """Return the first quality check that a solved pose fails, if any."""
+    if estimate.reprojection_rmse_px > MAX_REPROJECTION_RMSE_PX:
+        return SkipReason.HIGH_REPROJECTION_ERROR
+    if estimate.inlier_ratio < MIN_INLIER_RATIO:
+        return SkipReason.LOW_INLIER_RATIO
+    if estimate.transform_board_from_camera[2, 3] <= 0.0:
+        return SkipReason.CAMERA_BELOW_BOARD
+    return None
 
 
 def _transform_from_rvec_tvec(rvec: np.ndarray, tvec: np.ndarray) -> np.ndarray:
