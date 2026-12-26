@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from calibration.io import save_yaml
+from calibration.io import load_yaml, save_yaml
 from reconstruction.ball_detection import detect_balls
 from reconstruction.ball_triangulation import (
     MIN_FRAME_FRACTION,
@@ -24,7 +24,7 @@ from reconstruction.pose import SavedPoses
 from reconstruction.rod_detection import confirm_rods, propose_rods, score_rods
 from reconstruction.video import read_video_frames
 
-STRUCTURE_FORMAT_VERSION = 1
+STRUCTURE_FORMAT_VERSION = 2
 FRAMES_PER_BATCH = 16
 
 # Balls deep inside a structure are seen in few frames. Rods confirm them instead.
@@ -50,6 +50,14 @@ class Structure:
 
     balls: LocatedBalls
     rods: np.ndarray
+
+
+@dataclass(frozen=True)
+class SourceVideo:
+    """Where the poses of a source video are, and how its board coordinates map to a structure."""
+
+    poses_dir: Path
+    transform_structure_from_board: np.ndarray
 
 
 def reconstruct_video(poses: SavedPoses) -> VideoReconstruction:
@@ -153,7 +161,7 @@ def describe_alignment(alignment: Alignment) -> str:
     )
 
 
-def save_structure(structure: Structure, video_paths: Sequence[Path], path: Path) -> None:
+def save_structure(structure: Structure, sources: Sequence[SourceVideo], path: Path) -> None:
     """Save the structure as a graph with balls as nodes and rods as edges."""
     balls = structure.balls
     starts, ends = balls.positions_mm[structure.rods.T]
@@ -161,7 +169,15 @@ def save_structure(structure: Structure, video_paths: Sequence[Path], path: Path
         path,
         {
             "format_version": STRUCTURE_FORMAT_VERSION,
-            "video_files": [str(video_path.resolve()) for video_path in video_paths],
+            "videos": [
+                {
+                    "poses_dir": str(source.poses_dir.resolve()),
+                    "transform_structure_from_board": (
+                        source.transform_structure_from_board.tolist()
+                    ),
+                }
+                for source in sources
+            ],
             "balls": [
                 {
                     "position_mm": [round(float(value), 2) for value in position],
@@ -185,6 +201,32 @@ def save_structure(structure: Structure, video_paths: Sequence[Path], path: Path
             ],
         },
     )
+
+
+def load_structure(path: Path) -> tuple[Structure, tuple[SourceVideo, ...]]:
+    """Load a structure and its source videos written by `save_structure`."""
+    data = load_yaml(path)
+    if data.get("format_version") != STRUCTURE_FORMAT_VERSION:
+        raise ValueError(f"Unsupported structure schema in {path}. Reconstruct it again.")
+
+    balls = data["balls"]
+    structure = Structure(
+        balls=LocatedBalls(
+            positions_mm=np.array([ball["position_mm"] for ball in balls]).reshape(-1, 3),
+            frame_counts=np.array([ball["supporting_frames"] for ball in balls], dtype=np.int64),
+            reprojection_rmse_px=np.array([ball["reprojection_rmse_px"] for ball in balls]),
+            standard_errors_mm=np.array([ball["standard_error_mm"] for ball in balls]),
+        ),
+        rods=np.array([rod["balls"] for rod in data["rods"]], dtype=np.int64).reshape(-1, 2),
+    )
+    sources = tuple(
+        SourceVideo(
+            Path(video["poses_dir"]),
+            np.array(video["transform_structure_from_board"]),
+        )
+        for video in data["videos"]
+    )
+    return structure, sources
 
 
 def _map_frames[Result](

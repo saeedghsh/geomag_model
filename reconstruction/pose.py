@@ -99,6 +99,7 @@ class SavedPoses:
 
     video_path: Path
     source_fps: float
+    sample_fps: float
     calibration: CameraCalibration
     frame_indices: tuple[int, ...]
     transforms_board_from_camera: np.ndarray
@@ -185,11 +186,11 @@ class BoardPoseEstimator:
 def estimate_video_poses(
     video_path: Path,
     sample_fps: float,
-    calibration_path: Path,
+    calibration: CameraCalibration,
 ) -> PoseSequence:
     """Sample a video and estimate a board-relative camera pose for each usable frame."""
     video_info = inspect_video(video_path)
-    calibration = CameraCalibration.load(calibration_path).for_image_size(video_info.image_size_px)
+    calibration = calibration.for_image_size(video_info.image_size_px)
     board = calibration.board
     estimator = BoardPoseEstimator(board, calibration)
 
@@ -306,6 +307,7 @@ def load_poses(poses_dir: Path) -> SavedPoses:
     return SavedPoses(
         video_path=Path(metadata["video_file"]),
         source_fps=float(metadata["source_fps"]),
+        sample_fps=float(metadata["sampling_fps"]),
         calibration=CameraCalibration(
             camera_name=metadata["camera_name"],
             image_size_px=(width, height),

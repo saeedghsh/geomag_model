@@ -23,6 +23,7 @@ rods in 3D.
   marker-corner correspondences.
 - Detect balls in a posed frame, and measure recall and precision against hand-labelled frames.
 - Reconstruct the balls and rods of a structure in board coordinates from one or more of its videos.
+- Draw a reconstruction over its source videos and in the pose viewer.
 
 ## Environment and setup
 
@@ -296,6 +297,18 @@ first pose directory. Each ball has its centre in board coordinates of the first
 number of supporting frames, the reprojection RMSE (px) and the standard error of its position (mm).
 The standard error covers random scatter only, not systematic errors of the poses or detections. Each
 rod has the positions of its two balls in the list, counted from 0, and the distance between them.
+Each source video has its pose directory and the transform from its board coordinates to those of the
+structure.
+
+Draw the result over every source video with:
+
+```bash
+python scripts/show_structure.py path/to/reconstruction/structure.yaml
+```
+
+This writes `<video-stem>_overlay.mp4` next to the file. All balls and rods are drawn, including those
+that something in front hides. Add `--interactive` to open the pose viewer with the structure on the
+first video instead.
 
 ## Repository layout
 

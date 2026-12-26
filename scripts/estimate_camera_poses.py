@@ -8,6 +8,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from calibration.intrinsics import CameraCalibration  # noqa: E402
 from reconstruction.pose import (  # noqa: E402
     VISUALIZATION_FILENAME,
     estimate_video_poses,
@@ -42,7 +43,7 @@ def main() -> None:
     sequence = estimate_video_poses(
         video_path=args.video,
         sample_fps=args.fps,
-        calibration_path=args.calibration,
+        calibration=CameraCalibration.load(args.calibration),
     )
     poses_path, metadata_path = save_pose_sequence(sequence, output_dir)
     visualization_path = output_dir / VISUALIZATION_FILENAME
