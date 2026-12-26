@@ -109,6 +109,8 @@ class BoardPoseEstimatorTest(unittest.TestCase):
         )
         self.assertEqual(poses.calibration.image_size_px, self.calibration.image_size_px)
         self.assertEqual(poses.calibration.board.metadata, BOARD.metadata)
+        self.assertEqual(poses.without_frames({144}).frame_indices, ())
+        self.assertEqual(poses.without_frames({150}).frame_indices, (144,))
 
     def test_loaded_calibration_ignores_later_changes_of_its_file(self) -> None:
         with TemporaryDirectory() as directory:

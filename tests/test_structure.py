@@ -1,4 +1,4 @@
-"""Tests for saving and drawing reconstructed structures."""
+"""Tests for saving, drawing and evaluating reconstructed structures."""
 
 import unittest
 from pathlib import Path
@@ -9,6 +9,7 @@ import numpy as np
 from calibration.board import OrderedArucoBoard
 from calibration.intrinsics import CameraCalibration
 from reconstruction.ball_triangulation import LocatedBalls
+from reconstruction.evaluation import ReferenceStructure, compare_structures
 from reconstruction.structure import SourceVideo, Structure, load_structure, save_structure
 from reconstruction.structure_overlay import BALL_COLOR_BGR, ROD_COLOR_BGR, draw_structure
 
@@ -85,6 +86,33 @@ class DrawStructureTest(unittest.TestCase):
         np.testing.assert_array_equal(image[960 - 13, 680], BALL_COLOR_BGR)
         np.testing.assert_array_equal(image[960, 610], ROD_COLOR_BGR)
         self.assertFalse(image[960 - 40 :: 80, 610].any())
+
+
+class CompareStructuresTest(unittest.TestCase):
+    """Validate the counts against a reference in slightly different coordinates."""
+
+    def test_counts_found_and_false_balls_and_rods(self) -> None:
+        # Lay out two layers so that a rigid fit is well defined.
+        reference_mm = np.vstack([TETRAHEDRON_MM, TETRAHEDRON_MM + np.array([100.0, 0.0, 40.0])])
+        reference_rods = np.vstack([TETRAHEDRON_RODS, TETRAHEDRON_RODS + 4])
+        false_ball = np.array([[-100.0, -100.0, 50.0]])
+        # The last ball and its three rods are missing. One rod ends at the false ball.
+        missing = len(reference_mm) - 1
+        found_mm = np.vstack([reference_mm[:missing], false_ball]) + np.array([2.0, -1.0, 0.5])
+        found_rods = np.vstack([reference_rods[~(reference_rods == missing).any(axis=1)], [[0, 7]]])
+
+        comparison = compare_structures(
+            make_structure(found_mm, found_rods),
+            ReferenceStructure(reference_mm, reference_rods),
+        )
+
+        self.assertEqual(comparison.reference_ball_count, 8)
+        self.assertEqual(len(comparison.ball_offsets_mm), 7)
+        self.assertEqual(comparison.false_ball_count, 1)
+        self.assertEqual(comparison.reference_rod_count, 12)
+        self.assertEqual(comparison.true_rod_count, 9)
+        self.assertEqual(comparison.false_rod_count, 1)
+        np.testing.assert_allclose(comparison.ball_offsets_mm, 0.0, atol=1e-6)
 
 
 if __name__ == "__main__":
