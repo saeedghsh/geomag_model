@@ -140,6 +140,10 @@ The command writes `calibration_<camera-name>.yaml` in the calibration directory
 number of views, overall RMS reprojection error, and output path. There is no board-discovery or
 custom-board generation step.
 
+Marker corners are refined on linear light, after undoing the image's sRGB encoding. Refining on the
+encoded pixels makes blurred markers look about 2% too small. Calibration and pose estimation share
+this detector, so recalibrate and re-run the poses together if it changes.
+
 ## Camera pose estimation
 
 Estimate poses from a video with:
