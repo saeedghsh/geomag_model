@@ -24,7 +24,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 **Data (local only, 1.7 GB, videos and images git-ignored)**
 - The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
 - `data/designs/001` has 2 videos; `002` and `003` have 3 each. All are 1080 x 1920 at 30 fps, with poses sampled at 5 fps.
-- `calibration_pixel_9.yaml`: 362 views, RMS 1.55 px. Every pose result depends on it. It is the one tracked file here besides `metadata.yaml`.
+- `calibration_pixel_9.yaml`: 362 views, RMS 1.10 px (1.55 px before step 3). Every pose result depends on it. It is the one tracked file here besides `metadata.yaml`.
 
 ## 3. Bugs found
 
@@ -40,13 +40,13 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 - Any pose with 4 inlier corners is accepted.
 - Inlier ratio alone is not a sufficient check: those two bad P3P frames had ratios of 0.77 and 0.85, but errors of 270-290 px.
 
-### B3. Systematic calibration error (medium)
+### B3. Systematic calibration error (medium, corrected in step 3)
 - Corner offsets on the board repeat between independent halves of the views (correlation 0.99), so this is not random noise.
 - Markers appear about 2% too small relative to their 60 mm pitch.
 - Recalibrating two separate view sets with 49 mm markers cut RMS from 1.50 to 1.24 px and from 1.49 to 1.22 px. Focal length barely changed.
 - Not caused by the PDF: the tile checked (`R2C2`) has 50.00 mm markers at 59.99 mm pitch. Printer scaling would shrink the pitch too, so it cannot explain this either.
 - Corner detection explains little: on clean renderings of that PDF at video scale, markers came out only 0.1-0.7% small.
-- Most likely cause, not confirmed: the camera image itself, for example bright paper bleeding into the black marker edges.
+- Cause: the camera image itself. Bright paper bleeds into the black marker edges, as step 3 confirmed.
 - Tile misalignment is smaller, at most about 0.5 mm per A4 sheet.
 
 ### B4. Housekeeping (low)
@@ -90,11 +90,29 @@ Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 s
 
 - For comparison, the old results have 910 poses. The three affected videos had steps of 730 to 1048 mm and median ratios of 0.09 to 0.17.
 
-**Step 3. Marker size bias (B3, does not block later steps)**
+**Step 3. Marker size bias (B3, does not block later steps)** (done)
 - Keep `marker_size_mm: 50.0` and `marker_spacing_mm: 10.0`. The owner has chosen the design values and will report if the print measures differently. Do not enter 49 mm just to lower the error.
 - Look for the cause in the images: compare the offset between bright and dark frames, and between sharp and blurred ones. Changing OpenCV's corner refinement mode did not help: `NONE` was slightly worse than the current `SUBPIX`, and `CONTOUR` clearly worse.
 - Keep a correction only if RMS falls to about 1.25 px and the focal length stays within 1%. Then recalibrate and repeat step 2.
 - If the owner reports another marker size, update `metadata.yaml`, the README and affected tests, recalibrate and repeat step 2.
+- Finding: the markers are not printed too small. Over 19,802 markers, each edge is shifted inwards by a nearly constant 0.51 to 0.63 px, whatever the marker's size. A print error would be constant in mm instead. The shift grows with blur, from 0.41 px in the sharpest fifth to 0.78 px in the blurriest. Frame brightness has no clear effect.
+- Cause: blur mixes light, but corners were refined on gamma-encoded pixels, where a blurred edge moves into the black. A synthetic blurred marker shows the same effect.
+- Correction: `detect_markers` now refines corners on linear light, in a window no wider than one marker module on each side. A fixed 5 px window reached into the bit pattern of foreshortened markers.
+- Result: RMS falls from 1.55 to 1.10 px with 50 mm markers and the same 362 views. The focal length changes by 0.07% and 0.09%. The remaining inward shift is 0.21 px (0.7%), close to the 0.1 to 0.7% seen on clean renderings.
+- The camera was recalibrated and step 2 repeated, into `<video-stem>_poses_v3`. All 927 frames give a pose and every criterion passes. Use these poses for the later steps.
+
+| Video | Largest step (mm) | Median inlier ratio (step 2) | Maximum error, px (step 2) |
+| --- | --- | --- | --- |
+| `001/PXL_20260830_113810170` | 74.9 | 0.940 (0.905) | 1.30 (1.53) |
+| `001/PXL_20260830_113955266` | 61.5 | 0.855 (0.800) | 1.61 (1.94) |
+| `002/PXL_20260902_082247742` | 51.3 | 0.896 (0.853) | 1.52 (1.60) |
+| `002/PXL_20260902_082551203` | 48.3 | 0.862 (0.808) | 1.55 (1.79) |
+| `002/PXL_20260902_082854342` | 31.0 | 0.860 (0.775) | 1.25 (1.71) |
+| `003/PXL_20260901_120728725` | 61.4 | 0.927 (0.882) | 1.31 (1.54) |
+| `003/PXL_20260901_120908915` | 41.8 | 0.915 (0.868) | 1.28 (1.53) |
+| `003/PXL_20260901_121108492` | 32.8 | 0.865 (0.804) | 1.38 (1.66) |
+
+- Older pose folders have metadata version 2, which does not store the intrinsics. `_poses` and `_poses_step2` were computed with the calibration committed in step 0. `_poses_step3` holds the same poses as `_poses_v3`.
 
 **Step 4. Housekeeping (B4)**
 - Clear the lint, format and type errors, remove the unused OpenCV fallback, pin the environment and correct the README goal.
