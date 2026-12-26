@@ -1,7 +1,9 @@
 """Estimate camera poses relative to the canonical ordered ArUco board."""
 
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import compress
 from pathlib import Path
 
 import cv2
@@ -103,6 +105,15 @@ class SavedPoses:
     calibration: CameraCalibration
     frame_indices: tuple[int, ...]
     transforms_board_from_camera: np.ndarray
+
+    def without_frames(self, frame_indices: Collection[int]) -> "SavedPoses":
+        """Return the poses of all other frames."""
+        kept = [index not in frame_indices for index in self.frame_indices]
+        return replace(
+            self,
+            frame_indices=tuple(compress(self.frame_indices, kept)),
+            transforms_board_from_camera=self.transforms_board_from_camera[kept],
+        )
 
 
 class BoardPoseEstimator:

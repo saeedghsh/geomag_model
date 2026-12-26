@@ -1,4 +1,4 @@
-"""Compare detections with the hand-made ground truth."""
+"""Compare detections and reconstructions with the hand-made ground truth."""
 
 import csv
 from dataclasses import dataclass
@@ -6,11 +6,17 @@ from pathlib import Path
 
 import numpy as np
 
+from calibration.io import load_yaml
+from reconstruction.ball_triangulation import align_balls
+from reconstruction.structure import Structure
+
 DEVELOPMENT_SPLIT = "development"
 HELD_OUT_SPLIT = "held_out"
 VISIBLE = "visible"
 # About the radius of a ball at the usual camera distance.
 MATCH_TOLERANCE_PX = 12.0
+# Less than a ball diameter, so that a point cannot match a neighbouring ball.
+MAX_BALL_OFFSET_MM = 8.0
 
 
 @dataclass(frozen=True)
@@ -74,4 +80,58 @@ def match_detections(centers_px: np.ndarray, labels: LabelledFrame) -> Detection
         true_positive_count=len(errors_px),
         false_positive_count=len(distances) - len(errors_px) - ignored_count,
         errors_px=np.array(errors_px),
+    )
+
+
+@dataclass(frozen=True)
+class ReferenceStructure:
+    """Hand-made ball positions and rods of one structure."""
+
+    positions_mm: np.ndarray
+    rods: np.ndarray
+
+
+@dataclass(frozen=True)
+class StructureComparison:
+    """Outcome of comparing a reconstruction with its reference."""
+
+    reference_ball_count: int
+    reference_rod_count: int
+    ball_offsets_mm: np.ndarray
+    false_ball_count: int
+    true_rod_count: int
+    false_rod_count: int
+
+
+def load_reference_structure(path: Path) -> ReferenceStructure:
+    """Load a reference structure from the ground truth."""
+    data = load_yaml(path)
+    return ReferenceStructure(np.array(data["balls"], dtype=np.float64), np.array(data["rods"]))
+
+
+def compare_structures(structure: Structure, reference: ReferenceStructure) -> StructureComparison:
+    """Match balls after a rigid fit, then compare the rods between matched balls."""
+    positions_mm = structure.balls.positions_mm
+    transform = align_balls(positions_mm, reference.positions_mm).transform_reference_from_video
+    aligned = positions_mm @ transform[:3, :3].T + transform[:3, 3]
+    distances = np.linalg.norm(aligned[:, np.newaxis] - reference.positions_mm, axis=2)
+    offsets_mm = []
+    reference_index = np.full(len(positions_mm), -1)
+    while distances.min() <= MAX_BALL_OFFSET_MM:
+        ball, match = np.unravel_index(distances.argmin(), distances.shape)
+        offsets_mm.append(distances[ball, match])
+        reference_index[ball] = match
+        distances[ball, :] = np.inf
+        distances[:, match] = np.inf
+
+    reference_rods = {frozenset(rod) for rod in reference.rods.tolist()}
+    rods = {frozenset(rod) for rod in reference_index[structure.rods].tolist()}
+    true_rod_count = len(rods & reference_rods)
+    return StructureComparison(
+        reference_ball_count=len(reference.positions_mm),
+        reference_rod_count=len(reference_rods),
+        ball_offsets_mm=np.array(offsets_mm),
+        false_ball_count=len(positions_mm) - len(offsets_mm),
+        true_rod_count=true_rod_count,
+        false_rod_count=len(structure.rods) - true_rod_count,
     )
