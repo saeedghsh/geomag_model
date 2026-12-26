@@ -3,7 +3,7 @@
 import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
 
@@ -12,6 +12,7 @@ import numpy as np
 from calibration.io import save_yaml
 from reconstruction.ball_detection import detect_balls
 from reconstruction.ball_triangulation import (
+    MIN_FRAME_FRACTION,
     Alignment,
     BallView,
     LocatedBalls,
@@ -20,10 +21,15 @@ from reconstruction.ball_triangulation import (
     locate_balls,
 )
 from reconstruction.pose import SavedPoses
+from reconstruction.rod_detection import confirm_rods, propose_rods, score_rods
 from reconstruction.video import read_video_frames
 
 STRUCTURE_FORMAT_VERSION = 1
 FRAMES_PER_BATCH = 16
+
+# Balls deep inside a structure are seen in few frames. Rods confirm them instead.
+MIN_HIDDEN_BALL_FRAME_FRACTION = 0.05
+MIN_HIDDEN_BALL_RODS = 4
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,17 @@ class VideoReconstruction:
     poses: SavedPoses
     views: tuple[BallView, ...]
     balls: LocatedBalls
+
+
+@dataclass(frozen=True)
+class Structure:
+    """Balls and the rods between them, in board coordinates of the first video.
+
+    Each rod is a pair of ball indices.
+    """
+
+    balls: LocatedBalls
+    rods: np.ndarray
 
 
 def reconstruct_video(poses: SavedPoses) -> VideoReconstruction:
@@ -63,20 +80,68 @@ def align_videos(videos: Sequence[VideoReconstruction]) -> tuple[Alignment, ...]
     return tuple(alignments)
 
 
-def locate_structure_balls(
+def reconstruct_structure(
     videos: Sequence[VideoReconstruction],
     alignments: Sequence[Alignment],
-) -> LocatedBalls:
-    """Locate the balls again from all aligned videos together."""
-    views = [
-        BallView(
-            alignment.transform_reference_from_video @ view.transform_board_from_camera,
-            view.centers_px,
+) -> Structure:
+    """Locate the balls again from all aligned videos together and find the rods."""
+    calibration = videos[0].poses.calibration
+    aligned_poses = [
+        replace(
+            video.poses,
+            transforms_board_from_camera=alignment.transform_reference_from_video
+            @ video.poses.transforms_board_from_camera,
         )
         for video, alignment in zip(videos, alignments, strict=True)
-        for view in video.views
     ]
-    return locate_balls(views, videos[0].poses.calibration)
+    views = [
+        BallView(transform, view.centers_px)
+        for video, poses in zip(videos, aligned_poses, strict=True)
+        for view, transform in zip(video.views, poses.transforms_board_from_camera, strict=True)
+    ]
+    balls = locate_balls(views, calibration, MIN_HIDDEN_BALL_FRAME_FRACTION)
+    proposals = propose_rods(balls.positions_mm)
+
+    def score(image: np.ndarray, transform_board_from_camera: np.ndarray) -> np.ndarray:
+        return score_rods(
+            image, transform_board_from_camera, calibration, balls.positions_mm, proposals
+        )
+
+    frame_scores = [scores for poses in aligned_poses for scores in _map_frames(score, poses)]
+    rods = proposals[confirm_rods(np.stack(frame_scores))]
+    is_hidden = balls.frame_counts < MIN_FRAME_FRACTION * len(views)
+    return remove_unsupported_balls(Structure(balls, rods), is_hidden)
+
+
+def remove_unsupported_balls(structure: Structure, is_hidden: np.ndarray) -> Structure:
+    """Drop balls without rods, and rarely seen balls with only a few, and order the rest by height.
+
+    Dropping a ball also drops its rods, so this repeats until nothing changes.
+    """
+    min_rods = np.where(is_hidden, MIN_HIDDEN_BALL_RODS, 1)
+    kept = np.ones(len(is_hidden), dtype=np.bool_)
+    rods = structure.rods
+    while True:
+        rods = rods[kept[rods].all(axis=1)]
+        supported = np.bincount(rods.ravel(), minlength=len(kept)) >= min_rods
+        if (kept == (kept & supported)).all():
+            break
+        kept &= supported
+
+    balls = structure.balls
+    order = np.flatnonzero(kept)[np.argsort(balls.positions_mm[kept, 2])]
+    new_index = np.full(len(kept), -1)
+    new_index[order] = np.arange(len(order))
+    rods = np.sort(new_index[rods], axis=1)
+    return Structure(
+        balls=LocatedBalls(
+            positions_mm=balls.positions_mm[order],
+            frame_counts=balls.frame_counts[order],
+            reprojection_rmse_px=balls.reprojection_rmse_px[order],
+            standard_errors_mm=balls.standard_errors_mm[order],
+        ),
+        rods=rods[np.lexsort((rods[:, 1], rods[:, 0]))],
+    )
 
 
 def describe_alignment(alignment: Alignment) -> str:
@@ -88,8 +153,10 @@ def describe_alignment(alignment: Alignment) -> str:
     )
 
 
-def save_structure(balls: LocatedBalls, video_paths: Sequence[Path], path: Path) -> None:
-    """Save balls from bottom to top, in millimeters and board coordinates of the first video."""
+def save_structure(structure: Structure, video_paths: Sequence[Path], path: Path) -> None:
+    """Save the structure as a graph with balls as nodes and rods as edges."""
+    balls = structure.balls
+    starts, ends = balls.positions_mm[structure.rods.T]
     save_yaml(
         path,
         {
@@ -97,12 +164,24 @@ def save_structure(balls: LocatedBalls, video_paths: Sequence[Path], path: Path)
             "video_files": [str(video_path.resolve()) for video_path in video_paths],
             "balls": [
                 {
-                    "position_mm": [round(float(value), 2) for value in balls.positions_mm[index]],
-                    "supporting_frames": int(balls.frame_counts[index]),
-                    "reprojection_rmse_px": round(float(balls.reprojection_rmse_px[index]), 2),
-                    "standard_error_mm": round(float(balls.standard_errors_mm[index]), 2),
+                    "position_mm": [round(float(value), 2) for value in position],
+                    "supporting_frames": int(frame_count),
+                    "reprojection_rmse_px": round(float(rmse_px), 2),
+                    "standard_error_mm": round(float(error_mm), 2),
                 }
-                for index in np.argsort(balls.positions_mm[:, 2])
+                for position, frame_count, rmse_px, error_mm in zip(
+                    balls.positions_mm,
+                    balls.frame_counts,
+                    balls.reprojection_rmse_px,
+                    balls.standard_errors_mm,
+                    strict=True,
+                )
+            ],
+            "rods": [
+                {"balls": [int(start), int(end)], "length_mm": round(float(length_mm), 2)}
+                for (start, end), length_mm in zip(
+                    structure.rods, np.linalg.norm(ends - starts, axis=1), strict=True
+                )
             ],
         },
     )

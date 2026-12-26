@@ -16,9 +16,10 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 **Works**
 - Printable board, calibration, per-frame camera poses, pose video and interactive viewer.
 - The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All tests pass.
+- Balls and rods of each structure in 3D, from one or more videos (steps 6 to 8).
 
 **Missing**
-- Finding the rods. So far only the balls are located in 3D.
+- Drawing the reconstruction, and the final validation (step 9).
 
 **Data (local only, 1.7 GB, videos and images git-ignored)**
 - The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
@@ -175,9 +176,22 @@ Start after step 2. Each stage must pass before the next begins.
 - The standard error covers random scatter only. The larger offsets come from systematic errors: balls lie 0.4 to 0.7 mm too far outwards, probably because rods cover their inner side and shift the visible part.
 - Fitting circles to the ball outlines and weighting detections by score were both tried and did not improve the positions.
 
-**Step 8. Find the rods**
+**Step 8. Find the rods** (done)
 - Propose a rod between two balls whose centres are 69.9 mm apart (start with a tolerance of 3 mm), then confirm it against the image along the projected line.
 - Save the structure as a simple graph file: balls as nodes, rods as edges.
+- Result: `structure.yaml` now holds the balls and rods. A rod counts as real if the step 5 reference has one between the same two balls.
+
+| Structure | Real balls found | False balls | Real rods found | False rods |
+|---|---|---|---|---|
+| `001` | 91 of 93 | 0 | 278 of 297 | 0 |
+| `002` | 92 of 93 | 1 | 275 of 284 | 12 |
+| `003` | 69 of 72 | 0 | 217 of 246 | 0 |
+
+- The distance tolerance is 6 mm instead of 3 mm. With 3 mm, 15% of the real rods in `001` would be missed, because balls are located slightly too far outwards. The images reject the extra proposals.
+- The image test was set on `001` only. On `002` and `003`, which it had never seen, it confirmed 493 of 494 real rods between located balls and rejected 99 of 108 gaps.
+- 53 of the 57 missed rods end at a missed ball.
+- 11 of the 12 false rods in `002` are gaps in its middle layer, where rods in front or behind line up with the gap in more than half of the frames. The other one ends at the false ball.
+- Balls that are rarely seen are now kept if at least 4 confirmed rods meet there. This limit was set with all three structures in view.
 
 **Step 9. Validate and show**
 - Draw the reconstructed model over the source video and in the existing viewer.

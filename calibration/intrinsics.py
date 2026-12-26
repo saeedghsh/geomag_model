@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from calibration.board import OrderedArucoBoard
@@ -50,6 +51,23 @@ class CameraCalibration:
             distortion=distortion,
             board=OrderedArucoBoard.from_mapping(board_data),
         )
+
+    def project(
+        self,
+        points_mm: np.ndarray,
+        transform_board_from_camera: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the pixel positions and camera depths (mm) of points in board coordinates."""
+        camera_from_board = np.linalg.inv(transform_board_from_camera)
+        points = points_mm @ camera_from_board[:3, :3].T + camera_from_board[:3, 3]
+        pixels, _ = cv2.projectPoints(
+            points,
+            np.zeros(3),
+            np.zeros(3),
+            self.camera_matrix,
+            self.distortion,
+        )
+        return pixels.reshape(-1, 2), points[:, 2]
 
     def for_image_size(self, image_size_px: tuple[int, int]) -> "CameraCalibration":
         """Scale intrinsics when resolution changes without changing aspect ratio."""
