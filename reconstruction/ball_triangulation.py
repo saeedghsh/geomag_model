@@ -15,7 +15,7 @@ MAX_CROSSING_ANGLE_DEG = 45.0
 PARTNERS_PER_FRAME = 4
 MAX_RAY_GAP_MM = 2.0
 VOXEL_SIZE_MM = 3.0
-MAX_PROPOSALS = 6000
+MAX_PROPOSALS = 20000
 
 MATCH_TOLERANCE_PX = 8.0
 HUBER_LIMIT_PX = 2.0
@@ -95,7 +95,11 @@ def create_ball_view(
     return BallView(transform_board_from_camera, undistorted.reshape(-1, 2))
 
 
-def locate_balls(views: Sequence[BallView], calibration: CameraCalibration) -> LocatedBalls:
+def locate_balls(
+    views: Sequence[BallView],
+    calibration: CameraCalibration,
+    min_frame_fraction: float = MIN_FRAME_FRACTION,
+) -> LocatedBalls:
     """Find the points that many views agree on, best supported first.
 
     Each detection supports at most one ball, so that false crossings of rays to real balls lose
@@ -114,7 +118,7 @@ def locate_balls(views: Sequence[BallView], calibration: CameraCalibration) -> L
     used = np.zeros((len(views), max(len(view.centers_px) for view in views) + 1), dtype=np.bool_)
     used[:, -1] = True
     frame_range = np.arange(len(views))
-    min_frames = MIN_FRAME_FRACTION * len(views)
+    min_frames = min_frame_fraction * len(views)
 
     balls: list[tuple[np.ndarray, int, float, float]] = []
     pending = np.ones(len(proposals), dtype=np.bool_)

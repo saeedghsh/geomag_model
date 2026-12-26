@@ -15,7 +15,7 @@ from reconstruction.pose import load_poses  # noqa: E402
 from reconstruction.structure import (  # noqa: E402
     align_videos,
     describe_alignment,
-    locate_structure_balls,
+    reconstruct_structure,
     reconstruct_video,
     save_structure,
 )
@@ -52,7 +52,7 @@ def describe_balls(balls: LocatedBalls) -> str:
 
 
 def main() -> None:
-    """Locate the balls in each video separately, then from all videos together."""
+    """Locate the balls in each video separately, then reconstruct the structure from all."""
     args = parse_args()
     output_dir = args.output_dir or args.poses_dirs[0].resolve().parent / "reconstruction"
     videos = []
@@ -68,10 +68,10 @@ def main() -> None:
     for video, alignment in list(zip(videos, alignments, strict=True))[1:]:
         print(f"{video.poses.video_path.stem} lines up: {describe_alignment(alignment)}")
 
-    balls = locate_structure_balls(videos, alignments)
+    structure = reconstruct_structure(videos, alignments)
     output_path = output_dir / STRUCTURE_FILENAME
-    save_structure(balls, [video.poses.video_path for video in videos], output_path)
-    print(f"Structure: {describe_balls(balls)}")
+    save_structure(structure, [video.poses.video_path for video in videos], output_path)
+    print(f"Structure: {describe_balls(structure.balls)}, {len(structure.rods)} rods")
     print(f"Saved to {output_path}")
 
 

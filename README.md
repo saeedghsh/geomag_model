@@ -4,8 +4,8 @@ The goal of this project is to reconstruct Geomag structures, magnetic rods join
 3D from phone video. The structure stands on an ordered ArUco board that gives the camera pose.
 
 The repository covers printable target generation, intrinsic calibration, per-frame board pose
-estimation, diagnostics, Open3D visualization, ball detection, and locating the balls in 3D. Finding
-the rods is not yet implemented.
+estimation, diagnostics, Open3D visualization, ball detection, and reconstruction of the balls and
+rods in 3D.
 
 ## Current functionality
 
@@ -22,7 +22,7 @@ the rods is not yet implemented.
 - Open an interactive pose viewer with previous/current source frames and optional temporal
   marker-corner correspondences.
 - Detect balls in a posed frame, and measure recall and precision against hand-labelled frames.
-- Locate the balls of a structure in board coordinates from one or more of its videos.
+- Reconstruct the balls and rods of a structure in board coordinates from one or more of its videos.
 
 ## Environment and setup
 
@@ -268,7 +268,7 @@ evaluation, and do not tune anything on it.
 
 ## Structure reconstruction
 
-Locate the balls of one structure from the poses of its videos with:
+Reconstruct one structure from the poses of its videos with:
 
 ```bash
 python scripts/reconstruct_structure.py path/to/first_poses path/to/second_poses
@@ -284,19 +284,27 @@ Each video is reconstructed on its own first. The videos are merged only if thei
 those of the first video: at least half of its balls found again, at most 1 degree of rotation, 5 mm
 of shift and 3 mm of median residual. Otherwise the script stops and says why.
 
+A rod is proposed between any two balls whose centres are 69.9 mm apart, within 6 mm. It is kept only
+if the images confirm it: over most frames, the line between the balls must have an edge on both sides
+at the width of a rod, and even brightness along it. Balls without any rod are dropped.
+
+Balls deep inside a structure are visible in few frames. A ball seen in only 5% to 8% of the frames is
+kept if at least 4 confirmed rods meet there.
+
 The result is `structure.yaml` in the output directory, which defaults to `reconstruction` next to the
 first pose directory. Each ball has its centre in board coordinates of the first video (mm), the
 number of supporting frames, the reprojection RMSE (px) and the standard error of its position (mm).
-The standard error covers random scatter only, not systematic errors of the poses or detections.
+The standard error covers random scatter only, not systematic errors of the poses or detections. Each
+rod has the positions of its two balls in the list, counted from 0, and the distance between them.
 
 ## Repository layout
 
 ```text
 calibration/       ordered-board geometry, ArUco detection, calibration, and calibration I/O
-reconstruction/    video sampling, pose estimation, board projection, ball detection and
-                   triangulation, evaluation, and visualization
+reconstruction/    video sampling, pose estimation, board projection, ball and rod
+                   detection, triangulation, evaluation, and visualization
 scripts/           thin command-line entry points
-tests/             focused board, calibration/pose pipeline, ball reconstruction, and printable-board
+tests/             focused board, calibration/pose pipeline, structure reconstruction, and printable-board
                    tests
 assets/            generated marker and printable-board assets
 data/calibration/  local board metadata, images, calibrations, videos, and pose products
