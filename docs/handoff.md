@@ -1,6 +1,6 @@
 # geomag_model: status, bugs and development plan
 
-Handoff for the next agent. The findings describe commit `cf7c505`, checked on 2026-12-26. None of the fixes or extensions below are implemented yet.
+Handoff for the next agent. The findings in section 3 describe commit `cf7c505`, checked on 2026-12-26. Sections 4 and 5 record the status and measured results of each step.
 
 ## 1. Goal and context
 - Goal: reconstruct Geomag structures (magnetic rods joined by steel balls) in 3D from phone video. This is inferred from the videos and from `geomag.org`.
@@ -23,9 +23,9 @@ Handoff for the next agent. The findings describe commit `cf7c505`, checked on 2
 - Any test that estimates a pose. The current tests only cover setup, geometry and file formats.
 
 **Data (local only, 1.7 GB, videos and images git-ignored)**
-- **There is no backup.** The videos (about 0.6 GB) cannot be recreated. Never delete, move or overwrite them.
+- The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
 - `data/designs/001` has 2 videos; `002` and `003` have 3 each. All are 1080 x 1920 at 30 fps, with poses sampled at 5 fps.
-- `calibration_pixel_9.yaml`: 362 views, RMS 1.55 px. It is untracked, yet every pose result depends on it.
+- `calibration_pixel_9.yaml`: 362 views, RMS 1.55 px. Every pose result depends on it. It is the one tracked file here besides `metadata.yaml`.
 
 ## 3. Bugs found
 
@@ -57,10 +57,11 @@ Handoff for the next agent. The findings describe commit `cf7c505`, checked on 2
 - The commands in `geomag.org` point to a deleted folder; the current one ends in `_ordered`.
 
 ## 4. Fix plan
-Work on a branch, one commit per step. Do not push.
+Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 starts from `docs/handoff` and each later step from the tip of the previous branch. Fold a fix for an earlier step into the commit that introduced the defect. Do not push.
 
-**Step 0. Baseline**
+**Step 0. Baseline** (done)
 - Commit the current calibration file, so the existing pose results stay traceable. Leave `geomag.org` to the owner.
+- Result: committed unchanged. Baseline checks: 13 tests pass, 5 mypy errors, 22 ruff findings, 3 unformatted files.
 
 **Step 1. Fix pose estimation (B1, B2)**
 - Use `solvePnPRansac` with `SOLVEPNP_P3P` only to select inliers, and ignore the pose it returns.
@@ -113,7 +114,6 @@ Start after step 2. Each stage must pass before the next begins.
 - **Fixed camera model.** The videos were recorded on a Pixel 9 with default settings, so autofocus and stabilisation may have changed the camera geometry within or between videos. For now, assume one fixed calibration fits them all.
 - **Future improvement:** record with focus and exposure locked and stabilisation off, and calibrate in the same mode. Consider this first if step 9 shows errors that vary between videos or over time.
 - **Marker size:** 50 mm is the design value, not a confirmed measurement of the print (see B3).
-- **Owner action:** back up `data/`, at least the videos.
 
 ## 7. Notes for the implementing agent
 - Checks: `python -m unittest discover -s tests -v`, `mypy .`, `uvx ruff check .`, `uvx ruff format --check .`
