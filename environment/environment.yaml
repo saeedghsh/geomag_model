@@ -2,12 +2,13 @@ name: geomag
 channels:
   - conda-forge
 dependencies:
-  - python=3.12
-  - numpy
-  - opencv
-  - open3d
-  - uv
-  - mypy
-  - pylint
-  - pyyaml
-  - reportlab
+  - python=3.12.13
+  - numpy=2.5.1
+  - opencv=5.0.0
+  - open3d=0.19.0
+  - uv=0.12.3
+  - mypy=2.3.0
+  - pylint=4.0.6
+  - pyyaml=6.0.3
+  - reportlab=5.0.1
+  - ruff=0.16.5

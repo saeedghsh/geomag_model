@@ -23,7 +23,8 @@ Dense reconstruction and geomagnetic model fitting are not yet implemented.
 ## Environment and setup
 
 The Conda environment is defined in `environment/environment.yaml` and uses `conda-forge` with
-Python 3.12, OpenCV, Open3D, NumPy, PyYAML, ReportLab, Mypy, and `uv`.
+Python 3.12, OpenCV, Open3D, NumPy, PyYAML, ReportLab, Mypy, Ruff, and `uv`. Direct dependencies are
+pinned to exact versions; their own dependencies are not locked.
 
 ```bash
 make create-env
@@ -259,8 +260,8 @@ environment/       Conda environment definition
 Run checks from the activated `geomag` environment:
 
 ```bash
-uvx ruff check .
-uvx ruff format --check .
+ruff check .
+ruff format --check .
 mypy .
 python -m unittest discover -s tests -v
 python -m compileall -q calibration reconstruction scripts tests
