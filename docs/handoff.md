@@ -18,7 +18,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 - The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All tests pass.
 
 **Missing**
-- Any detection or reconstruction of balls and rods.
+- Locating balls and rods in 3D. Balls are only detected in single frames.
 
 **Data (local only, 1.7 GB, videos and images git-ignored)**
 - The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
@@ -138,9 +138,22 @@ Start after step 2. Each stage must pass before the next begins.
 - All balls and rods of the reference structures are symmetric: 3-fold for `001` and `003`, 4-fold for `002`. A mistake repeated on every side would not show this way.
 - The reference rods average 70.6-70.8 mm between ball centres instead of 69.9 mm, about 1% too long. See the scale note in section 6.
 
-**Step 6. Detect balls in 2D**
+**Step 6. Detect balls in 2D** (done, held-out frames not used yet)
 - Try a classical detector first (circle or blob search, with the expected size computed from the pose and the 12.7 mm diameter).
 - Train a small model only if recall on the labelled frames stays below about 80%. Missed balls are tolerable because each is seen in many frames.
+- Result: the classical detector passes, so no model was trained and no dependency added. It scores colour, texture and brightness against the surroundings at the ball sizes that the pose allows. See `reconstruction/ball_detection.py`.
+
+| Development frames | Recall | Precision | Median centre error |
+|---|---|---|---|
+| `001` (6) | 91.1% (255/280) | 86.4% (255/295) | 3.3 px |
+| `002` (7) | 87.9% (247/281) | 66.0% (247/374) | 3.6 px |
+| `003` (7) | 86.6% (220/254) | 79.1% (220/278) | 2.9 px |
+| All (20) | **88.6% (722/815)** | **76.2% (722/947)** | 3.3 px |
+
+- `load_poses` takes the intrinsics from the pose metadata and rejects folders with an older version. Otherwise `_poses` and `_poses_step2` would silently be combined with the newer calibration.
+- These numbers are optimistic, because the detector was tuned on the same frames. The 10 held-out frames are kept for step 9.
+- False detections are mostly gaps between rods where the pinkish backdrop shows, second hits on balls close to the camera, and carpet or floor beside the board.
+- The centre error includes the labelling error of about 2 px. Detected centres sit on average 1.3 px to the lower left of the labels, probably because the warm reflections are not centred on the ball.
 
 **Step 7. Locate balls in 3D**
 - Match detections across frames using the known poses, triangulate robustly and drop points with little support.

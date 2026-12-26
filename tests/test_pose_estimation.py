@@ -2,6 +2,7 @@
 
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
@@ -9,9 +10,19 @@ import cv2
 import numpy as np
 
 from calibration.board import OrderedArucoBoard
-from calibration.intrinsics import CameraCalibration
-from calibration.io import load_yaml
-from reconstruction.pose import BoardPoseEstimator, PoseEstimate, SkipReason
+from calibration.intrinsics import CALIBRATION_FORMAT_VERSION, CameraCalibration
+from calibration.io import load_yaml, save_yaml
+from reconstruction.pose import (
+    METADATA_FILENAME,
+    BoardPoseEstimator,
+    PoseEstimate,
+    PoseFrame,
+    PoseSequence,
+    SkipReason,
+    load_poses,
+    save_pose_sequence,
+)
+from reconstruction.video import VideoInfo
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "pose_regression_corners.yaml"
 BOARD = OrderedArucoBoard.from_mapping(
@@ -83,6 +94,76 @@ class BoardPoseEstimatorTest(unittest.TestCase):
             result = self._estimate(self._fixture_markers(144))
 
         self.assertEqual(result, SkipReason.HIGH_REPROJECTION_ERROR)
+
+    def test_loads_saved_poses(self) -> None:
+        with TemporaryDirectory() as directory:
+            estimate = self._save_poses(Path(directory), self.calibration)
+
+            poses = load_poses(Path(directory))
+
+        self.assertEqual(poses.video_path.name, "video.mp4")
+        self.assertEqual(poses.frame_indices, (144,))
+        np.testing.assert_allclose(
+            poses.transforms_board_from_camera[0],
+            estimate.transform_board_from_camera,
+        )
+        self.assertEqual(poses.calibration.image_size_px, self.calibration.image_size_px)
+        self.assertEqual(poses.calibration.board.metadata, BOARD.metadata)
+
+    def test_loaded_calibration_ignores_later_changes_of_its_file(self) -> None:
+        with TemporaryDirectory() as directory:
+            calibration_path = Path(directory) / "calibration.yaml"
+            self._write_calibration(calibration_path, focal_length_scale=1.0)
+            self._save_poses(Path(directory), CameraCalibration.load(calibration_path))
+            self._write_calibration(calibration_path, focal_length_scale=1.1)
+
+            calibration = load_poses(Path(directory)).calibration
+
+        np.testing.assert_array_equal(calibration.camera_matrix, self.calibration.camera_matrix)
+        np.testing.assert_array_equal(
+            calibration.distortion.ravel(), self.calibration.distortion.ravel()
+        )
+
+    def test_rejects_poses_saved_without_intrinsics(self) -> None:
+        with TemporaryDirectory() as directory:
+            self._write_calibration(Path(directory) / "calibration.yaml", focal_length_scale=1.0)
+            self._save_poses(Path(directory), self.calibration)
+            metadata_path = Path(directory) / METADATA_FILENAME
+            save_yaml(metadata_path, load_yaml(metadata_path) | {"format_version": 2})
+
+            with self.assertRaisesRegex(ValueError, "version 2.*Estimate the poses again"):
+                load_poses(Path(directory))
+
+    def _save_poses(self, directory: Path, calibration: CameraCalibration) -> PoseEstimate:
+        """Save the pose of one fixture frame and return its estimate."""
+        estimate = self._estimate(self._fixture_markers(144))
+        assert isinstance(estimate, PoseEstimate)
+        sequence = PoseSequence(
+            poses=(PoseFrame(frame_index=144, timestamp_s=4.8, estimate=estimate),),
+            sampled_frame_count=1,
+            skipped_frames=(),
+            video_info=VideoInfo(30.0, 200, calibration.image_size_px),
+            calibration=calibration,
+            board=BOARD,
+            video_path=directory / "video.mp4",
+            sample_fps=5.0,
+        )
+        save_pose_sequence(sequence, directory)
+        return estimate
+
+    def _write_calibration(self, path: Path, focal_length_scale: float) -> None:
+        camera_matrix = self.calibration.camera_matrix.copy()
+        camera_matrix[0, 0] *= focal_length_scale
+        save_yaml(
+            path,
+            {
+                "format_version": CALIBRATION_FORMAT_VERSION,
+                "image_size_px": list(self.calibration.image_size_px),
+                "board": BOARD.metadata.to_mapping(),
+                "camera_matrix": camera_matrix.tolist(),
+                "distortion_coefficients": self.calibration.distortion.ravel().tolist(),
+            },
+        )
 
     def _fixture_markers(self, frame_index: int) -> MarkerCorners:
         markers = self.fixture["frames"][frame_index]["markers"]

@@ -10,7 +10,7 @@ import numpy as np
 from calibration.aruco import create_detector, detect_markers
 from calibration.board import MARKER_CORNER_COUNT, OrderedArucoBoard
 from calibration.intrinsics import CameraCalibration
-from calibration.io import save_yaml
+from calibration.io import load_yaml, save_yaml
 from reconstruction.video import VideoInfo, inspect_video, sample_video
 
 MIN_MARKERS_PER_POSE = 4
@@ -91,6 +91,17 @@ class PoseSequence:
     board: OrderedArucoBoard
     video_path: Path
     sample_fps: float
+
+
+@dataclass(frozen=True)
+class SavedPoses:
+    """Camera poses read back from disk, with what is needed to use their video."""
+
+    video_path: Path
+    source_fps: float
+    calibration: CameraCalibration
+    frame_indices: tuple[int, ...]
+    transforms_board_from_camera: np.ndarray
 
 
 class BoardPoseEstimator:
@@ -279,6 +290,32 @@ def save_pose_sequence(sequence: PoseSequence, output_dir: Path) -> tuple[Path, 
         },
     )
     return poses_path, metadata_path
+
+
+def load_poses(poses_dir: Path) -> SavedPoses:
+    """Load poses written by `save_pose_sequence`."""
+    metadata = load_yaml(poses_dir / METADATA_FILENAME)
+    version = metadata.get("format_version")
+    if version != POSE_METADATA_FORMAT_VERSION:
+        raise ValueError(
+            f"Pose metadata in {poses_dir} has format version {version}, but version "
+            f"{POSE_METADATA_FORMAT_VERSION} is required. Estimate the poses again."
+        )
+
+    width, height = metadata["image_size_px"]
+    return SavedPoses(
+        video_path=Path(metadata["video_file"]),
+        source_fps=float(metadata["source_fps"]),
+        calibration=CameraCalibration(
+            camera_name=metadata["camera_name"],
+            image_size_px=(width, height),
+            camera_matrix=np.array(metadata["camera_matrix"]),
+            distortion=np.array(metadata["distortion_coefficients"]).reshape(-1, 1),
+            board=OrderedArucoBoard.from_mapping(metadata["board"]),
+        ),
+        frame_indices=tuple(frame["source_frame_index"] for frame in metadata["frames"]),
+        transforms_board_from_camera=np.load(poses_dir / metadata["poses_file"]),
+    )
 
 
 def _rejection_reason(estimate: PoseEstimate) -> SkipReason | None:
