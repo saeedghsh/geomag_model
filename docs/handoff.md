@@ -71,10 +71,24 @@ Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 s
 - The skip reasons are listed in the README. No frame of the 8 videos triggers one.
 - The pose metadata (now format version 3) stores the intrinsics that were used. It no longer points to the calibration file, which can change later.
 
-**Step 2. Re-run all 8 videos**
+**Step 2. Re-run all 8 videos** (done)
 - Write to new folders with `--output-dir`. Ask the owner before replacing the existing results.
 - Run videos in parallel with OpenCV threads capped, so the machine is not overloaded.
 - Accept if all 927 sampled frames give a pose, no step exceeds 100 mm, median ratio is at least 0.75 and maximum error is below 2 px. A trial of this recipe met all four (largest step 77 mm, maximum error 1.94 px).
+- Result: all four criteria pass. The new results are in `<video-stem>_poses_step2` next to each video. The earlier `<video-stem>_poses` folders are unchanged, and the owner decides whether to replace them.
+
+| Video | Poses | Largest step (mm) | Median inlier ratio | Maximum error (px) |
+| --- | --- | --- | --- | --- |
+| `001/PXL_20260830_113810170` | 118 / 118 | 76.7 | 0.905 | 1.53 |
+| `001/PXL_20260830_113955266` | 111 / 111 | 54.8 | 0.800 | 1.94 |
+| `002/PXL_20260902_082247742` | 145 / 145 | 53.1 | 0.853 | 1.60 |
+| `002/PXL_20260902_082551203` | 103 / 103 | 53.0 | 0.808 | 1.79 |
+| `002/PXL_20260902_082854342` | 111 / 111 | 40.9 | 0.775 | 1.71 |
+| `003/PXL_20260901_120728725` | 113 / 113 | 61.6 | 0.882 | 1.54 |
+| `003/PXL_20260901_120908915` | 116 / 116 | 41.2 | 0.868 | 1.53 |
+| `003/PXL_20260901_121108492` | 110 / 110 | 40.1 | 0.804 | 1.66 |
+
+- For comparison, the old results have 910 poses. The three affected videos had steps of 730 to 1048 mm and median ratios of 0.09 to 0.17.
 
 **Step 3. Marker size bias (B3, does not block later steps)**
 - Keep `marker_size_mm: 50.0` and `marker_spacing_mm: 10.0`. The owner has chosen the design values and will report if the print measures differently. Do not enter 49 mm just to lower the error.
