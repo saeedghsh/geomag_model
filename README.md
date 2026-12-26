@@ -4,8 +4,8 @@ The goal of this project is to reconstruct Geomag structures, magnetic rods join
 3D from phone video. The structure stands on an ordered ArUco board that gives the camera pose.
 
 The repository covers printable target generation, intrinsic calibration, per-frame board pose
-estimation, diagnostics, and Open3D visualization. Detecting and reconstructing the balls and rods
-is not yet implemented.
+estimation, diagnostics, Open3D visualization, and ball detection in single frames. Locating the
+balls and rods in 3D is not yet implemented.
 
 ## Current functionality
 
@@ -21,6 +21,7 @@ is not yet implemented.
   camera frustum, trajectory, source frame, and pose status.
 - Open an interactive pose viewer with previous/current source frames and optional temporal
   marker-corner correspondences.
+- Detect balls in a posed frame, and measure recall and precision against hand-labelled frames.
 
 ## Environment and setup
 
@@ -174,6 +175,7 @@ Every run writes:
 
 The metadata holds the intrinsics that the poses were solved with, so calibrating the camera again
 cannot reinterpret poses that are already saved. The current pose metadata is format version 3.
+Poses in an older version are rejected and must be estimated again.
 
 Add `--interactive` to open the interactive viewer after those files are saved:
 
@@ -245,13 +247,32 @@ is skipped, and the reason saved under `skipped_frames`, when any of these check
 | `low_inlier_ratio` | ratio below 0.4 |
 | `camera_below_board` | camera centre at or below the board plane (`z <= 0`) |
 
+## Ball detection
+
+`reconstruction/ball_detection.py` finds balls in one frame without a trained model. The camera pose
+limits the search to the space above the board, up to 500 mm high, and gives the ball sizes to
+expect. A ball is warmer in colour than its surroundings, has a strong texture, is rarely brighter
+than the rods, and is surrounded by neutral colours.
+
+Measure it against the labels in `data/ground_truth/` with:
+
+```bash
+python scripts/evaluate_ball_detection.py path/to/first_poses path/to/second_poses
+```
+
+Each argument is a pose directory written by `estimate_camera_poses.py`. A detection is correct if it
+lies within 12 px of a visible label that no other detection has claimed. Detections on partly hidden
+balls are not counted. The default is the `development` split. Keep `--split held_out` for a final
+evaluation, and do not tune anything on it.
+
 ## Repository layout
 
 ```text
 calibration/       ordered-board geometry, ArUco detection, calibration, and calibration I/O
-reconstruction/    video sampling, pose estimation, board projection, and visualization
+reconstruction/    video sampling, pose estimation, board projection, ball detection, evaluation, and
+                   visualization
 scripts/           thin command-line entry points
-tests/             focused board, calibration/pose pipeline, and printable-board tests
+tests/             focused board, calibration/pose pipeline, ball detection, and printable-board tests
 assets/            generated marker and printable-board assets
 data/calibration/  local board metadata, images, calibrations, videos, and pose products
 data/ground_truth/ hand-labelled ball centres and reference structures (made by an agent, not reviewed)
