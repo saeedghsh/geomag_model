@@ -4,8 +4,8 @@ The goal of this project is to reconstruct Geomag structures, magnetic rods join
 3D from phone video. The structure stands on an ordered ArUco board that gives the camera pose.
 
 The repository covers printable target generation, intrinsic calibration, per-frame board pose
-estimation, diagnostics, Open3D visualization, and ball detection in single frames. Locating the
-balls and rods in 3D is not yet implemented.
+estimation, diagnostics, Open3D visualization, ball detection, and locating the balls in 3D. Finding
+the rods is not yet implemented.
 
 ## Current functionality
 
@@ -22,6 +22,7 @@ balls and rods in 3D is not yet implemented.
 - Open an interactive pose viewer with previous/current source frames and optional temporal
   marker-corner correspondences.
 - Detect balls in a posed frame, and measure recall and precision against hand-labelled frames.
+- Locate the balls of a structure in board coordinates from one or more of its videos.
 
 ## Environment and setup
 
@@ -265,14 +266,38 @@ lies within 12 px of a visible label that no other detection has claimed. Detect
 balls are not counted. The default is the `development` split. Keep `--split held_out` for a final
 evaluation, and do not tune anything on it.
 
+## Structure reconstruction
+
+Locate the balls of one structure from the poses of its videos with:
+
+```bash
+python scripts/reconstruct_structure.py path/to/first_poses path/to/second_poses
+```
+
+Every argument is a pose directory written by `estimate_camera_poses.py`, and all videos must show the
+same structure at the same place on the board. The script detects balls in every posed frame, then
+finds the points that many frames agree on. A ball must be detected in at least 8% of the frames, over
+at least half of the angle range that the camera covers. This rejects the background, which does not
+turn with the board.
+
+Each video is reconstructed on its own first. The videos are merged only if their balls line up with
+those of the first video: at least half of its balls found again, at most 1 degree of rotation, 5 mm
+of shift and 3 mm of median residual. Otherwise the script stops and says why.
+
+The result is `structure.yaml` in the output directory, which defaults to `reconstruction` next to the
+first pose directory. Each ball has its centre in board coordinates of the first video (mm), the
+number of supporting frames, the reprojection RMSE (px) and the standard error of its position (mm).
+The standard error covers random scatter only, not systematic errors of the poses or detections.
+
 ## Repository layout
 
 ```text
 calibration/       ordered-board geometry, ArUco detection, calibration, and calibration I/O
-reconstruction/    video sampling, pose estimation, board projection, ball detection, evaluation, and
-                   visualization
+reconstruction/    video sampling, pose estimation, board projection, ball detection and
+                   triangulation, evaluation, and visualization
 scripts/           thin command-line entry points
-tests/             focused board, calibration/pose pipeline, ball detection, and printable-board tests
+tests/             focused board, calibration/pose pipeline, ball reconstruction, and printable-board
+                   tests
 assets/            generated marker and printable-board assets
 data/calibration/  local board metadata, images, calibrations, videos, and pose products
 data/ground_truth/ hand-labelled ball centres and reference structures (made by an agent, not reviewed)

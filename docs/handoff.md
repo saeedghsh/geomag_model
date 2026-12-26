@@ -18,7 +18,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 - The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All tests pass.
 
 **Missing**
-- Locating balls and rods in 3D. Balls are only detected in single frames.
+- Finding the rods. So far only the balls are located in 3D.
 
 **Data (local only, 1.7 GB, videos and images git-ignored)**
 - The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
@@ -155,11 +155,25 @@ Start after step 2. Each stage must pass before the next begins.
 - False detections are mostly gaps between rods where the pinkish backdrop shows, second hits on balls close to the camera, and carpet or floor beside the board.
 - The centre error includes the labelling error of about 2 px. Detected centres sit on average 1.3 px to the lower left of the labels, probably because the warm reflections are not centred on the ball.
 
-**Step 7. Locate balls in 3D**
+**Step 7. Locate balls in 3D** (done)
 - Match detections across frames using the known poses, triangulate robustly and drop points with little support.
 - Output ball centres in board coordinates (mm), with error and number of supporting frames.
 - Structures did not change during a video, so treat each one as rigid.
 - Process each video separately. Merge videos of one structure only after checking that their separate reconstructions line up in board coordinates.
+- Result: `scripts/reconstruct_structure.py` locates the balls in each video, checks that the videos line up, and writes the balls of all videos together to `data/designs/<structure>/reconstruction/structure.yaml` (git-ignored). A run takes 1 to 2 minutes per structure.
+- All videos of a structure line up, so all were merged. The largest differences from the first video are 0.43 degrees of rotation, 1.1 mm of shift and 2.2 mm of median residual, all three for `002/PXL_20260902_082854342`.
+
+| Merged result | Real balls found | False points | Median offset from the reference | Median standard error |
+|---|---|---|---|---|
+| `001` | 89 of 93 | 2 | 1.4 mm | 0.36 mm |
+| `002` | 92 of 93 | 2 | 1.3 mm | 0.30 mm |
+| `003` | 69 of 72 | 1 | 1.1 mm | 0.31 mm |
+
+- A point counts as real if it lies within 8 mm of a ball of the step 5 reference after a rigid fit. The support limits were chosen while looking at this comparison, so the counts are not an independent test.
+- The first video of each structure gives nearly the same result alone. Videos filmed steeply from above are weak alone: `002/PXL_20260902_082854342` finds 60 of 93 balls with 57 false points, and `003/PXL_20260901_121108492` finds 55 of 72 with 21.
+- The missed balls are inside the structure, where rods hide them in most frames.
+- The standard error covers random scatter only. The larger offsets come from systematic errors: balls lie 0.4 to 0.7 mm too far outwards, probably because rods cover their inner side and shift the visible part.
+- Fitting circles to the ball outlines and weighting detections by score were both tried and did not improve the positions.
 
 **Step 8. Find the rods**
 - Propose a rod between two balls whose centres are 69.9 mm apart (start with a tolerance of 3 mm), then confirm it against the image along the projected line.
