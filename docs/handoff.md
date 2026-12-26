@@ -16,11 +16,10 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 ## 2. Status
 **Works**
 - Printable board, calibration, per-frame camera poses, pose video and interactive viewer.
-- The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All 13 tests pass.
+- The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All tests pass.
 
 **Missing**
 - Any detection or reconstruction of balls and rods.
-- Any test that estimates a pose. The current tests only cover setup, geometry and file formats.
 
 **Data (local only, 1.7 GB, videos and images git-ignored)**
 - The owner has backed up `data/`. The videos (about 0.6 GB) still cannot be recreated, so never delete, move or overwrite them.
@@ -29,7 +28,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 
 ## 3. Bugs found
 
-### B1. Wrong camera poses saved as valid (high)
+### B1. Wrong camera poses saved as valid (high, fixed in step 1)
 - Where: `reconstruction/pose.py:95-127`, in `BoardPoseEstimator.estimate`.
 - Affected: `001/PXL_20260830_113955266`, `002/PXL_20260902_082854342`, `003/PXL_20260901_121108492`.
 - Symptom: median inlier ratio is 0.17, 0.09 and 0.10, against 0.81-0.89 in the other five videos. The camera path jumps by 0.7-1.0 m between samples. 17 usable frames are also dropped.
@@ -37,7 +36,7 @@ Handoff for the next agent. The findings in section 3 describe commit `cf7c505`,
 - Cause: `solvePnPRansac` with `SOLVEPNP_ITERATIVE` is unreliable on this flat board.
 - **Changing the flag to `SOLVEPNP_P3P` is not enough.** It finds good inliers but can return a pose that misses them by 100-300 px, and `solvePnPRefineLM` does not always recover (frames 144 and 330 of the `003` video).
 
-### B2. No quality check on poses (high)
+### B2. No quality check on poses (high, fixed in step 1)
 - Any pose with 4 inlier corners is accepted.
 - Inlier ratio alone is not a sufficient check: those two bad P3P frames had ratios of 0.77 and 0.85, but errors of 270-290 px.
 
@@ -63,11 +62,14 @@ Work on one branch per step (`step-0-baseline` to `step-9-validation`). Step 0 s
 - Commit the current calibration file, so the existing pose results stay traceable. Leave `geomag.org` to the owner.
 - Result: committed unchanged. Baseline checks: 13 tests pass, 5 mypy errors, 22 ruff findings, 3 unformatted files.
 
-**Step 1. Fix pose estimation (B1, B2)**
+**Step 1. Fix pose estimation (B1, B2)** (done)
 - Use `solvePnPRansac` with `SOLVEPNP_P3P` only to select inliers, and ignore the pose it returns.
 - Solve again on those inliers with `solvePnP(SOLVEPNP_ITERATIVE)`, then refine with `solvePnPRefineLM`.
 - Reject a pose if its error exceeds 3 px, its inlier ratio is below 0.4, or the camera is below the board (`z <= 0`). Record which check failed as the skip reason.
 - Tests: store the detected corners of frames 144 and 330 as a small fixture. Expect camera centres near (-204, 245, 671) and (308, 68, 674) mm, within 10 mm. Confirm the test fails on the old code, and add one test per rejection rule.
+- Result: the camera centres of frames 144 and 330 are within 1 mm of the expected values. The old code missed them by 234 mm and 695 mm, so the test fails there as intended.
+- The skip reasons are listed in the README. No frame of the 8 videos triggers one.
+- The pose metadata (now format version 3) stores the intrinsics that were used. It no longer points to the calibration file, which can change later.
 
 **Step 2. Re-run all 8 videos**
 - Write to new folders with `--output-dir`. Ask the owner before replacing the existing results.

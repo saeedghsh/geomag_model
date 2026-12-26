@@ -159,11 +159,14 @@ video.
 Every run writes:
 
 - `camera_poses.npy`: one 4 x 4 transform per successful sampled frame.
-- `camera_poses_metadata.yaml`: source-frame mapping, sampling/video information, calibration path,
-  inline board specification, transform convention, skipped frames, marker/corner counts, inlier
-  statistics, and reprojection RMSE.
+- `camera_poses_metadata.yaml`: source-frame mapping, sampling/video information, camera
+  intrinsics, inline board specification, transform convention, skipped frames, marker/corner
+  counts, inlier statistics, and reprojection RMSE.
 - `camera_poses_visualization.mp4`: a fixed Open3D overview with the camera trajectory, current
   rectified board image, source-video inset, and diagnostic status.
+
+The metadata holds the intrinsics that the poses were solved with, so calibrating the camera again
+cannot reinterpret poses that are already saved. The current pose metadata is format version 3.
 
 Add `--interactive` to open the interactive viewer after those files are saved:
 
@@ -223,6 +226,17 @@ The viewer also prints the selected pose status to the terminal.
 - **inliers**: corners retained by PnP RANSAC.
 - **ratio**: inlier corners divided by candidate corners.
 - **RMSE**: reprojection error over refined inlier corners, in pixels.
+
+RANSAC only selects the inlier corners. The pose is then solved again from them and refined. A frame
+is skipped, and the reason saved under `skipped_frames`, when any of these checks fails:
+
+| Reason | Check |
+| --- | --- |
+| `too_few_markers` | fewer than 4 known markers |
+| `no_consistent_pose` | PnP finds no pose with at least 4 inlier corners |
+| `high_reprojection_error` | RMSE above 3 px |
+| `low_inlier_ratio` | ratio below 0.4 |
+| `camera_below_board` | camera centre at or below the board plane (`z <= 0`) |
 
 ## Repository layout
 
