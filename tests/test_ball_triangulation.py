@@ -105,6 +105,7 @@ def reconstruct(name: str, balls_mm: np.ndarray, seed: int) -> VideoReconstructi
     poses = SavedPoses(
         video_path=Path(name),
         source_fps=30.0,
+        sample_fps=5.0,
         calibration=CALIBRATION,
         frame_indices=tuple(range(VIEW_COUNT)),
         transforms_board_from_camera=np.stack(camera_poses()),

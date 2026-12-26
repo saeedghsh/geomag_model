@@ -95,7 +95,7 @@ class OrderedBoardPipelineTest(unittest.TestCase):
         self.assertEqual(calibration.board.marker_ids, tuple(range(81)))
         self.assertEqual(
             list(inspect.signature(estimate_video_poses).parameters),
-            ["video_path", "sample_fps", "calibration_path"],
+            ["video_path", "sample_fps", "calibration"],
         )
 
     def test_obsolete_custom_board_calibration_schema_is_rejected(self) -> None:

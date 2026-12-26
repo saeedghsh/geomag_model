@@ -8,8 +8,11 @@ import numpy as np
 import open3d as o3d
 from open3d.visualization import gui, rendering
 
+from reconstruction.ball_detection import BALL_DIAMETER_MM
 from reconstruction.board_projection import BoardImageProjector
 from reconstruction.pose import PoseFrame, PoseSequence
+from reconstruction.rod_detection import ROD_DIAMETER_MM
+from reconstruction.structure import Structure
 from reconstruction.video import IndexedVideoReader, SampledFrame, read_video_frames
 
 RENDER_WIDTH = 1280
@@ -23,6 +26,8 @@ VIDEO_PAIR_GAP_PX = 8
 MATCH_LINE_THICKNESS_PX = 1
 MATCH_POINT_RADIUS_PX = 2
 MIN_TRAJECTORY_POINTS = 2
+BALL_COLOR_RGB = (0.72, 0.45, 0.20)
+ROD_COLOR_RGB = (0.45, 0.60, 0.70)
 
 
 @dataclass(frozen=True)
@@ -227,8 +232,9 @@ class PoseVideoRenderer:
 class PoseInteractiveViewer:
     """Interactively inspect poses with a source-video overlay."""
 
-    def __init__(self, sequence: PoseSequence) -> None:
+    def __init__(self, sequence: PoseSequence, structure: Structure | None = None) -> None:
         self._sequence = sequence
+        self._structure = structure
         self._pose_index: int | None = None
         self._frame_reader = IndexedVideoReader(
             sequence.video_path,
@@ -304,6 +310,9 @@ class PoseInteractiveViewer:
         axis_size = 0.18 * max(self._sequence.board.size_mm)
         axes = o3d.geometry.TriangleMesh.create_coordinate_frame(size=axis_size)
         scene.add_geometry("axes", axes, self._mesh_material)
+
+        if self._structure is not None:
+            scene.add_geometry("structure", _structure_mesh(self._structure), _lit_material())
 
         radius = _scene_radius(self._sequence)
         center = np.asarray([0.0, 0.0, 0.12 * radius], dtype=np.float32)
@@ -472,10 +481,13 @@ def render_pose_video(sequence: PoseSequence, output_path: Path, fps: float) -> 
     PoseVideoRenderer(sequence).render(output_path, fps)
 
 
-def show_pose_sequence(sequence: PoseSequence) -> None:
-    """Open an interactive Open3D viewer for a pose sequence."""
+def show_pose_sequence(sequence: PoseSequence, structure: Structure | None = None) -> None:
+    """Open an interactive Open3D viewer for a pose sequence.
+
+    A structure is drawn as well if given. It must be in the board coordinates of the sequence.
+    """
     gui.Application.instance.initialize()
-    PoseInteractiveViewer(sequence).run()
+    PoseInteractiveViewer(sequence, structure).run()
 
 
 def _board_image_geometry(
@@ -577,6 +589,33 @@ def _trajectory(camera_centers: list[np.ndarray]) -> o3d.geometry.LineSet:
         o3d.utility.Vector3dVector(points),
         o3d.utility.Vector2iVector(lines),
     )
+
+
+def _structure_mesh(structure: Structure) -> o3d.geometry.TriangleMesh:
+    """Build balls and rods at their true size."""
+    mesh = o3d.geometry.TriangleMesh()
+    positions_mm = structure.balls.positions_mm
+    for position in positions_mm:
+        ball = o3d.geometry.TriangleMesh.create_sphere(BALL_DIAMETER_MM / 2, resolution=12)
+        ball.paint_uniform_color(BALL_COLOR_RGB)
+        mesh += ball.translate(position)
+    for start, end in positions_mm[structure.rods]:
+        axis = end - start
+        rod = o3d.geometry.TriangleMesh.create_cylinder(
+            ROD_DIAMETER_MM / 2, float(np.linalg.norm(axis)), resolution=12, split=1
+        )
+        rod.paint_uniform_color(ROD_COLOR_RGB)
+        rod.rotate(_rotation_from_z(_normalized(axis)), center=np.zeros(3))
+        mesh += rod.translate((start + end) / 2)
+    mesh.compute_vertex_normals()
+    return mesh
+
+
+def _rotation_from_z(direction: np.ndarray) -> np.ndarray:
+    """Return a rotation that takes the z axis onto a unit vector."""
+    helper = np.eye(3)[int(np.argmin(np.abs(direction)))]
+    side = _normalized(np.cross(helper, direction))
+    return np.column_stack([side, np.cross(direction, side), direction])
 
 
 def _transform_points(points: np.ndarray, transform: np.ndarray) -> np.ndarray:
@@ -815,6 +854,12 @@ def _line_material(line_width: float) -> rendering.MaterialRecord:
 def _mesh_material() -> rendering.MaterialRecord:
     material = rendering.MaterialRecord()
     material.shader = "defaultUnlit"
+    return material
+
+
+def _lit_material() -> rendering.MaterialRecord:
+    material = rendering.MaterialRecord()
+    material.shader = "defaultLit"
     return material
 
 

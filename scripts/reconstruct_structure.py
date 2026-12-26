@@ -13,6 +13,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from reconstruction.ball_triangulation import LocatedBalls  # noqa: E402
 from reconstruction.pose import load_poses  # noqa: E402
 from reconstruction.structure import (  # noqa: E402
+    SourceVideo,
     align_videos,
     describe_alignment,
     reconstruct_structure,
@@ -70,7 +71,11 @@ def main() -> None:
 
     structure = reconstruct_structure(videos, alignments)
     output_path = output_dir / STRUCTURE_FILENAME
-    save_structure(structure, [video.poses.video_path for video in videos], output_path)
+    sources = [
+        SourceVideo(poses_dir, alignment.transform_reference_from_video)
+        for poses_dir, alignment in zip(args.poses_dirs, alignments, strict=True)
+    ]
+    save_structure(structure, sources, output_path)
     print(f"Structure: {describe_balls(structure.balls)}, {len(structure.rods)} rods")
     print(f"Saved to {output_path}")
 
