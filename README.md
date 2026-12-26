@@ -1,9 +1,11 @@
 # geomag_model
 
-Tools for calibrating a camera from the project's ordered ArUco board and inspecting the camera's
-board-relative motion through sampled video. The repository covers printable target generation,
-intrinsic calibration, per-frame board pose estimation, diagnostics, and Open3D visualization.
-Dense reconstruction and geomagnetic model fitting are not yet implemented.
+The goal of this project is to reconstruct Geomag structures, magnetic rods joined by steel balls, in
+3D from phone video. The structure stands on an ordered ArUco board that gives the camera pose.
+
+The repository covers printable target generation, intrinsic calibration, per-frame board pose
+estimation, diagnostics, and Open3D visualization. Detecting and reconstructing the balls and rods
+is not yet implemented.
 
 ## Current functionality
 
