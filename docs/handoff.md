@@ -1,0 +1,120 @@
+# geomag_model: status, bugs and development plan
+
+Handoff for the next agent. The findings describe commit `cf7c505`, checked on 2026-12-26. None of the fixes or extensions below are implemented yet.
+
+## 1. Goal and context
+- Goal: reconstruct Geomag structures (magnetic rods joined by steel balls) in 3D from phone video. This is inferred from the videos and from `geomag.org`.
+- The README's "geomagnetic model fitting" looks like a wrong description of that goal.
+- A structure stands on a 9 x 9 ArUco board. The board seems to turn in front of a fixed camera, so the backdrop does not move with the structure and must not be used for matching.
+
+**Part dimensions (from the owner)**
+- Ball: 12.7 mm diameter.
+- Rod: 7.6 mm diameter, 58 mm long.
+- Each rod end has a small dip that the ball sits in. Ball + rod + ball measures 82.6 mm, not 83.4 mm, so each ball sinks in by 0.4 mm.
+- **Distance between the centres of two joined balls: 69.9 mm** (82.6 - 12.7).
+
+## 2. Status
+**Works**
+- Printable board, calibration, per-frame camera poses, pose video and interactive viewer.
+- The `geomag` conda env (Python 3.12, OpenCV 5.0.0, Open3D 0.19, NumPy 2.5.1). All 13 tests pass.
+
+**Missing**
+- Any detection or reconstruction of balls and rods.
+- Any test that estimates a pose. The current tests only cover setup, geometry and file formats.
+
+**Data (local only, 1.7 GB, videos and images git-ignored)**
+- **There is no backup.** The videos (about 0.6 GB) cannot be recreated. Never delete, move or overwrite them.
+- `data/designs/001` has 2 videos; `002` and `003` have 3 each. All are 1080 x 1920 at 30 fps, with poses sampled at 5 fps.
+- `calibration_pixel_9.yaml`: 362 views, RMS 1.55 px. It is untracked, yet every pose result depends on it.
+
+## 3. Bugs found
+
+### B1. Wrong camera poses saved as valid (high)
+- Where: `reconstruction/pose.py:95-127`, in `BoardPoseEstimator.estimate`.
+- Affected: `001/PXL_20260830_113955266`, `002/PXL_20260902_082854342`, `003/PXL_20260901_121108492`.
+- Symptom: median inlier ratio is 0.17, 0.09 and 0.10, against 0.81-0.89 in the other five videos. The camera path jumps by 0.7-1.0 m between samples. 17 usable frames are also dropped.
+- The detections are good: a plain `solvePnP` on all corners gives smooth paths at about 2 px error.
+- Cause: `solvePnPRansac` with `SOLVEPNP_ITERATIVE` is unreliable on this flat board.
+- **Changing the flag to `SOLVEPNP_P3P` is not enough.** It finds good inliers but can return a pose that misses them by 100-300 px, and `solvePnPRefineLM` does not always recover (frames 144 and 330 of the `003` video).
+
+### B2. No quality check on poses (high)
+- Any pose with 4 inlier corners is accepted.
+- Inlier ratio alone is not a sufficient check: those two bad P3P frames had ratios of 0.77 and 0.85, but errors of 270-290 px.
+
+### B3. Systematic calibration error (medium)
+- Corner offsets on the board repeat between independent halves of the views (correlation 0.99), so this is not random noise.
+- Markers appear about 2% too small relative to their 60 mm pitch.
+- Recalibrating two separate view sets with 49 mm markers cut RMS from 1.50 to 1.24 px and from 1.49 to 1.22 px. Focal length barely changed.
+- Not caused by the PDF: the tile checked (`R2C2`) has 50.00 mm markers at 59.99 mm pitch. Printer scaling would shrink the pitch too, so it cannot explain this either.
+- Corner detection explains little: on clean renderings of that PDF at video scale, markers came out only 0.1-0.7% small.
+- Most likely cause, not confirmed: the camera image itself, for example bright paper bleeding into the black marker edges.
+- Tile misalignment is smaller, at most about 0.5 mm per A4 sheet.
+
+### B4. Housekeeping (low)
+- 5 mypy errors, 22 ruff findings (13 are redundant `int()` casts) and 3 unformatted files.
+- Dependencies are unpinned, with no lock file.
+- `scripts/generate_aruco.py:37` is a fallback for old OpenCV versions and is not used with the installed one.
+- The commands in `geomag.org` point to a deleted folder; the current one ends in `_ordered`.
+
+## 4. Fix plan
+Work on a branch, one commit per step. Do not push.
+
+**Step 0. Baseline**
+- Commit the current calibration file, so the existing pose results stay traceable. Leave `geomag.org` to the owner.
+
+**Step 1. Fix pose estimation (B1, B2)**
+- Use `solvePnPRansac` with `SOLVEPNP_P3P` only to select inliers, and ignore the pose it returns.
+- Solve again on those inliers with `solvePnP(SOLVEPNP_ITERATIVE)`, then refine with `solvePnPRefineLM`.
+- Reject a pose if its error exceeds 3 px, its inlier ratio is below 0.4, or the camera is below the board (`z <= 0`). Record which check failed as the skip reason.
+- Tests: store the detected corners of frames 144 and 330 as a small fixture. Expect camera centres near (-204, 245, 671) and (308, 68, 674) mm, within 10 mm. Confirm the test fails on the old code, and add one test per rejection rule.
+
+**Step 2. Re-run all 8 videos**
+- Write to new folders with `--output-dir`. Ask the owner before replacing the existing results.
+- Run videos in parallel with OpenCV threads capped, so the machine is not overloaded.
+- Accept if all 927 sampled frames give a pose, no step exceeds 100 mm, median ratio is at least 0.75 and maximum error is below 2 px. A trial of this recipe met all four (largest step 77 mm, maximum error 1.94 px).
+
+**Step 3. Marker size bias (B3, does not block later steps)**
+- Keep `marker_size_mm: 50.0` and `marker_spacing_mm: 10.0`. The owner has chosen the design values and will report if the print measures differently. Do not enter 49 mm just to lower the error.
+- Look for the cause in the images: compare the offset between bright and dark frames, and between sharp and blurred ones. Changing OpenCV's corner refinement mode did not help: `NONE` was slightly worse than the current `SUBPIX`, and `CONTOUR` clearly worse.
+- Keep a correction only if RMS falls to about 1.25 px and the focal length stays within 1%. Then recalibrate and repeat step 2.
+- If the owner reports another marker size, update `metadata.yaml`, the README and affected tests, recalibrate and repeat step 2.
+
+**Step 4. Housekeeping (B4)**
+- Clear the lint, format and type errors, remove the unused OpenCV fallback, pin the environment and correct the README goal.
+
+## 5. Extension plan
+Start after step 2. Each stage must pass before the next begins.
+
+**Step 5. Ground truth**
+- Hand-label ball centres in about 30 frames across the three structures, and count the balls and rods in each.
+- At about 2 px per mm, expect balls about 25 px wide and rods about 15 px wide and up to 115 px long.
+
+**Step 6. Detect balls in 2D**
+- Try a classical detector first (circle or blob search, with the expected size computed from the pose and the 12.7 mm diameter).
+- Train a small model only if recall on the labelled frames stays below about 80%. Missed balls are tolerable because each is seen in many frames.
+
+**Step 7. Locate balls in 3D**
+- Match detections across frames using the known poses, triangulate robustly and drop points with little support.
+- Output ball centres in board coordinates (mm), with error and number of supporting frames.
+- Structures did not change during a video, so treat each one as rigid.
+- Process each video separately. Merge videos of one structure only after checking that their separate reconstructions line up in board coordinates.
+
+**Step 8. Find the rods**
+- Propose a rod between two balls whose centres are 69.9 mm apart (start with a tolerance of 3 mm), then confirm it against the image along the projected line.
+- Save the structure as a simple graph file: balls as nodes, rods as edges.
+
+**Step 9. Validate and show**
+- Draw the reconstructed model over the source video and in the existing viewer.
+- Report ball and rod counts against step 5, error on frames not used for reconstruction, and how far joined ball centres deviate from 69.9 mm. That last figure is also an independent check of the overall scale.
+
+**Not planned now:** particle filter or EKF, phone IMU and multi-frame pose matching. Corrected poses are already smooth, so revisit these only if step 7 shows that pose error is the limit.
+
+## 6. Assumptions and future improvements
+- **Fixed camera model.** The videos were recorded on a Pixel 9 with default settings, so autofocus and stabilisation may have changed the camera geometry within or between videos. For now, assume one fixed calibration fits them all.
+- **Future improvement:** record with focus and exposure locked and stabilisation off, and calibrate in the same mode. Consider this first if step 9 shows errors that vary between videos or over time.
+- **Marker size:** 50 mm is the design value, not a confirmed measurement of the print (see B3).
+- **Owner action:** back up `data/`, at least the videos.
+
+## 7. Notes for the implementing agent
+- Checks: `python -m unittest discover -s tests -v`, `mypy .`, `uvx ruff check .`, `uvx ruff format --check .`
+- Poses are `T_board_camera` in mm, with `z` pointing up from the board.
